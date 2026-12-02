@@ -218,6 +218,12 @@ export interface VbtcTransfer {
 export interface CreateVbtcResult {
   transactionHash: string;
   scIdentifier: string;
+  /**
+   * The address the create was prepared with. The vault is not on chain yet:
+   * before showing it for a deposit or sending Bitcoin, wait for the create
+   * to confirm and read `getVbtcDepositAddress(scIdentifier, ownerAddress)`,
+   * which gives the address only when the vault on chain has that owner.
+   */
   depositAddress: string;
 }
 

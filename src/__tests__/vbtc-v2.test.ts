@@ -1,4 +1,4 @@
-import { VfxClient } from '../index';
+import { VaultOwnerMismatchError, VfxClient, vbtcDepositAddressFor } from '../index';
 import { VbtcProgressEvent } from '../types';
 import { installFetch } from './helpers/mock-fetch';
 
@@ -68,6 +68,41 @@ describe('vBTC V2 — read methods', () => {
 
     const detail = await client.getVbtcTokenDetail('sc-1');
     expect(detail).toEqual(fakeToken);
+  });
+
+  describe('getVbtcDepositAddress', () => {
+    const vault = (over: Record<string, unknown> = {}) => ({
+      sc_identifier: 'sc-1',
+      owner_address: 'xOwner',
+      deposit_address: 'tb1qdeposit',
+      pending_owner_address: null,
+      ...over,
+    });
+
+    test("gives the address of the expected owner's vault", async () => {
+      installFetch({ '/btc/vbtc-v2/detail/sc-1/': () => vault() });
+      await expect(client.getVbtcDepositAddress('sc-1', 'xOwner')).resolves.toBe('tb1qdeposit');
+    });
+
+    test('refuses a vault that has another owner, naming both', async () => {
+      installFetch({ '/btc/vbtc-v2/detail/sc-1/': () => vault({ owner_address: 'xSomeoneElse' }) });
+      const refused = await client.getVbtcDepositAddress('sc-1', 'xOwner').catch((e) => e);
+      expect(refused).toBeInstanceOf(VaultOwnerMismatchError);
+      expect(refused).toMatchObject({ scIdentifier: 'sc-1', expectedOwner: 'xOwner', actualOwner: 'xSomeoneElse' });
+      expect(refused.message).not.toContain('tb1qdeposit');
+    });
+
+    test('refuses when no owner is expected', async () => {
+      installFetch({ '/btc/vbtc-v2/detail/sc-1/': () => vault() });
+      await expect(client.getVbtcDepositAddress('sc-1', '')).rejects.toBeInstanceOf(VaultOwnerMismatchError);
+    });
+
+    test('refuses a vault being transferred to another owner, and not one coming to the expected owner', async () => {
+      expect(() => vbtcDepositAddressFor(vault({ pending_owner_address: 'xNext' }) as never, 'xOwner')).toThrow(
+        VaultOwnerMismatchError,
+      );
+      expect(vbtcDepositAddressFor(vault({ pending_owner_address: 'xOwner' }) as never, 'xOwner')).toBe('tb1qdeposit');
+    });
   });
 
   test('getVbtcTokens returns empty array if results missing', async () => {
