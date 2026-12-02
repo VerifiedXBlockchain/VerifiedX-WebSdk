@@ -29,6 +29,10 @@ export class VaultOwnerMismatchError extends Error {
  * the owner before showing a deposit address or sending Bitcoin to it.
  * Throws VaultOwnerMismatchError when the vault has another owner or is being
  * transferred to one, and when `expectedOwner` is empty.
+ *
+ * An older Spyglass does not serve `pending_owner_address`. The owner is
+ * still checked there; a transfer in progress cannot be seen, and the address
+ * is given as long as the vault's owner is `expectedOwner`.
  */
 export function vbtcDepositAddressFor(
   token: Pick<VbtcV2Token, 'sc_identifier' | 'owner_address' | 'deposit_address' | 'pending_owner_address'>,

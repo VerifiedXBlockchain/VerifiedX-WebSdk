@@ -92,6 +92,12 @@ describe('vBTC V2 — read methods', () => {
       expect(refused.message).not.toContain('tb1qdeposit');
     });
 
+    test('checks the owner alone where the pending owner is not served', async () => {
+      const older = { sc_identifier: 'sc-1', owner_address: 'xOwner', deposit_address: 'tb1qdeposit' };
+      expect(vbtcDepositAddressFor(older, 'xOwner')).toBe('tb1qdeposit');
+      expect(() => vbtcDepositAddressFor(older, 'xSomeoneElse')).toThrow(VaultOwnerMismatchError);
+    });
+
     test('refuses when no owner is expected', async () => {
       installFetch({ '/btc/vbtc-v2/detail/sc-1/': () => vault() });
       await expect(client.getVbtcDepositAddress('sc-1', '')).rejects.toBeInstanceOf(VaultOwnerMismatchError);
