@@ -68,6 +68,7 @@ import { canonicalVaultKeyHex } from '../services/vault-keys';
 import { CORE_TX_TYPE_NAMES, hashPreimage } from '../services/transaction-hash';
 import { vbtcContractHasNoMedia } from '../services/vbtc-media';
 import { liveResumableWithdrawalsFor, resumableWithdrawalsFor } from '../services/vbtc-withdrawal-state';
+import { vbtcDepositAddressFor } from '../services/vbtc-deposit-address';
 import { frostResumeActionFor } from '../services/frost-resume';
 import { NftAssetInput, NftMintParams, nftMintPayload, nftOwnershipProof } from '../services/nft-data';
 import { decryptVfxShh, parseVfxShhMessage } from '../services/vfx-shh';
@@ -1474,6 +1475,16 @@ export class VfxClient {
 
   public getVbtcTokenDetail = async (scIdentifier: string, opts: VbtcV2ReadOptions = {}): Promise<VbtcV2Token> => {
     return this.vbtcV2ApiClient.getTokenDetail(scIdentifier, opts);
+  };
+
+  /**
+   * The Bitcoin deposit address of the vault on chain under `scIdentifier`,
+   * given only when `expectedOwner` owns it. Use this, not the UID alone,
+   * before showing a deposit address or sending Bitcoin to it.
+   * Throws VaultOwnerMismatchError when the vault has another owner.
+   */
+  public getVbtcDepositAddress = async (scIdentifier: string, expectedOwner: string): Promise<string> => {
+    return vbtcDepositAddressFor(await this.vbtcV2ApiClient.getTokenDetail(scIdentifier), expectedOwner);
   };
 
   public getVbtcTransfers = async (scIdentifier: string): Promise<VbtcTransfer[]> => {

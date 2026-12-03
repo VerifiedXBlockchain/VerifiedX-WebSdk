@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **`getVbtcDepositAddress(scIdentifier, expectedOwner)`**: the Bitcoin deposit address of the vault on chain under that UID, given only when `expectedOwner` owns it. A contract UID alone does not say whose vault it names, and Bitcoin sent to a vault credits its owner, so use this before showing a deposit address or sending Bitcoin to it. Throws `VaultOwnerMismatchError` (`scIdentifier`, `expectedOwner`, `actualOwner`) when the vault has another owner or is being transferred to one.
+- **`vbtcDepositAddressFor(token, expectedOwner)`**: the same check on a `VbtcV2Token` already fetched, with no network call. In the Node and browser builds.
+- `CreateVbtcResult.depositAddress` is unchanged; its doc now says to confirm the address with `getVbtcDepositAddress` once the create is on chain.
+
 ## 9.1.4
 
 ### Changed

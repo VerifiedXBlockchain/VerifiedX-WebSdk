@@ -662,6 +662,17 @@ try {
 }
 ```
 
+### vBTC deposit address
+
+`getVbtcDepositAddress(scIdentifier, expectedOwner)` returns the Bitcoin
+deposit address of the vault on chain under that UID, and only when
+`expectedOwner` owns it. Bitcoin sent to a vault credits its owner, and a UID
+alone does not say whose vault it names, so call this before showing a
+deposit address or sending Bitcoin to it. It throws `VaultOwnerMismatchError`
+(`scIdentifier`, `expectedOwner`, `actualOwner`) when the vault has another
+owner or is being transferred to one. `vbtcDepositAddressFor(token,
+expectedOwner)` applies the same check to a token already fetched.
+
 ### vBTC withdrawal recovery
 
 - `VbtcWithdrawalIncompleteError`: the request is on chain and no Bitcoin was
