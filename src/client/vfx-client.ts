@@ -70,6 +70,7 @@ import { vbtcContractHasNoMedia } from '../services/vbtc-media';
 import { liveResumableWithdrawalsFor, resumableWithdrawalsFor } from '../services/vbtc-withdrawal-state';
 import { vbtcDepositAddressFor } from '../services/vbtc-deposit-address';
 import { frostResumeActionFor } from '../services/frost-resume';
+import { ceremonySessionsToSign, sessionStartTime } from '../services/vbtc-ceremony';
 import { NftAssetInput, NftMintParams, nftMintPayload, nftOwnershipProof } from '../services/nft-data';
 import { decryptVfxShh, parseVfxShhMessage } from '../services/vfx-shh';
 import {
@@ -154,6 +155,7 @@ import { AuthApiClient } from './auth-api-client';
 import { TransactionApiClient } from './transaction-api.client';
 import {
   BroadcastResponse,
+  CeremonySessionSignatures,
   PreparedTransactionResponse,
   SentTransactionResponse,
   VbtcV2ApiClient,
@@ -1735,35 +1737,49 @@ export class VfxClient {
       throw new Error(`createVbtcToken ceremony prepare failed: ${JSON.stringify(ceremonyPrep)}`);
     }
 
-    const ceremony = {
-      kind: 'vbtc-ceremony' as const,
-      flowId,
-      ceremonyId: ceremonyPrep.ceremony_id,
-      sessionId: ceremonyPrep.session_id,
-      ownerAddress: params.ownerAddress,
-    };
-    const [startSignature, shareSignature] = await this.signing(() =>
-      signMessages(signer, [
-        {
-          message: ceremonyPrep.messages_to_sign.start_message,
+    const sessions = ceremonySessionsToSign(ceremonyPrep);
+    const texts = sessions.flatMap((session, attempt) => session.messages.map((text) => ({ session, attempt, text })));
+    const signatures = await this.signing(() =>
+      signMessages(
+        signer,
+        texts.map(({ session, attempt, text }) => ({
+          message: text.message,
           request: {
-            ...ceremony,
-            step: 'start',
-            message: ceremonyPrep.messages_to_sign.start_message,
-            timestamp: ceremonyPrep.messages_to_sign.start_timestamp,
+            kind: 'vbtc-ceremony' as const,
+            flowId,
+            ceremonyId: ceremonyPrep.ceremony_id,
+            sessionId: session.session_id,
+            ownerAddress: params.ownerAddress,
+            step:
+              text.key === 'start'
+                ? ('start' as const)
+                : text.key === 'share_distribution'
+                ? ('share' as const)
+                : ('other' as const),
+            key: text.key,
+            attempt,
+            message: text.message,
+            timestamp: text.timestamp ?? sessionStartTime(session),
           },
-        },
-        {
-          message: ceremonyPrep.messages_to_sign.share_distribution_message,
-          request: {
-            ...ceremony,
-            step: 'share',
-            message: ceremonyPrep.messages_to_sign.share_distribution_message,
-            timestamp: ceremonyPrep.messages_to_sign.share_distribution_timestamp,
-          },
-        },
-      ]),
+        })),
+      ),
     );
+    const signedSessions: CeremonySessionSignatures[] = sessions.map((session) => ({
+      session_id: session.session_id,
+      signatures: [],
+    }));
+    texts.forEach(({ attempt, text }, i) => {
+      signedSessions[attempt].signatures.push({
+        key: text.key,
+        signature: signatures[i],
+        ...(text.timestamp !== undefined && { timestamp: text.timestamp }),
+      });
+    });
+    const signatureFor = (key: string) => {
+      const found = signedSessions[0].signatures.find((s) => s.key === key);
+      if (!found) throw new Error(`createVbtcToken: the ceremony session has no ${key} signature`);
+      return found.signature;
+    };
 
     onProgress({
       phase: 'ceremony_started',
@@ -1775,10 +1791,11 @@ export class VfxClient {
       ceremony_id: ceremonyPrep.ceremony_id,
       session_id: ceremonyPrep.session_id,
       owner_address: params.ownerAddress,
-      start_signature: startSignature,
+      start_signature: signatureFor('start'),
       start_timestamp: ceremonyPrep.messages_to_sign.start_timestamp,
-      share_distribution_signature: shareSignature,
+      share_distribution_signature: signatureFor('share_distribution'),
       share_distribution_timestamp: ceremonyPrep.messages_to_sign.share_distribution_timestamp,
+      ...(ceremonyPrep.sessions && { sessions: signedSessions }),
     });
     if (!ceremonyExec?.success) {
       throw new Error(`createVbtcToken ceremony execute failed: ${JSON.stringify(ceremonyExec)}`);
