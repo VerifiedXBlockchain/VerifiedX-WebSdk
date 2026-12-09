@@ -3,7 +3,7 @@ import { VfxClient } from '../index';
 import { Network } from '../constants';
 import KeypairService from '../services/keypair-service';
 import { ceremonySessionsToSign } from '../services/vbtc-ceremony';
-import { Signer, SigningRequest, sha256Hex } from '../signer';
+import { Signer, SigningBatchItem, SigningRequest, sha256Hex } from '../signer';
 import type { CeremonyPrepareResponse } from '../client/vbtc-v2-api-client';
 import { installFetch } from './helpers/mock-fetch';
 
@@ -12,6 +12,14 @@ const keypairService = new KeypairService(Network.Testnet);
 const privateKey = '47412619788fecb0ea0b152d1398e5ec742223d14dd8f46121b80cc0b1260ba5';
 const ownerAddress = keypairService.addressFromPrivate(privateKey);
 const publicKey = keypairService.publicFromPrivate(privateKey);
+
+const derSign = (digestHex: string) =>
+  Uint8Array.from(
+    curve
+      .keyFromPrivate(Buffer.from(privateKey, 'hex'))
+      .sign(Buffer.from(digestHex, 'hex'), { canonical: true })
+      .toDER(),
+  );
 
 const LEGACY = {
   start_message: 'S1.START',
@@ -128,12 +136,7 @@ describe('vault creation signs every ceremony text it is given', () => {
       signDigest(digestHex, request) {
         expect(sha256Hex(request!.message)).toBe(digestHex);
         requests.push(request!);
-        return Uint8Array.from(
-          curve
-            .keyFromPrivate(Buffer.from(privateKey, 'hex'))
-            .sign(Buffer.from(digestHex, 'hex'), { canonical: true })
-            .toDER(),
-        );
+        return derSign(digestHex);
       },
     };
 
@@ -153,6 +156,66 @@ describe('vault creation signs every ceremony text it is given', () => {
       ['S2', 'other', 'start_body', 1, 'S2.BODY', 102],
     ]);
     expect(new Set(requests.map((r) => r.flowId)).size).toBe(1);
+  });
+
+  test('a batching signer gets every text of every session in one call, and its signatures go back by key', async () => {
+    const { calls } = installCreate(prepared({ sessions: SESSIONS }));
+    const batches: SigningBatchItem[][] = [];
+    const signer: Signer = {
+      address: ownerAddress,
+      publicKey,
+      signDigest(digestHex, request) {
+        // The ownership proof and the create transaction are signed on their own; no ceremony text is.
+        expect(request?.kind).not.toBe('vbtc-ceremony');
+        return derSign(digestHex);
+      },
+      async signBatch(items) {
+        batches.push(items);
+        return items.map((item) => {
+          expect(sha256Hex(item.request.message)).toBe(item.digestHex);
+          return derSign(item.digestHex);
+        });
+      },
+    };
+
+    await create({ signer });
+
+    const ceremonyBatch = batches.find((items) => items[0].request.kind === 'vbtc-ceremony')!;
+    expect(
+      ceremonyBatch.map(
+        ({ request }) => request.kind === 'vbtc-ceremony' && [request.key, request.attempt, request.message],
+      ),
+    ).toEqual([
+      ['start', 0, 'S1.START'],
+      ['share_distribution', 0, 'S1.SHARE'],
+      ['start_body', 0, 'S1.BODY'],
+      ['start', 1, 'S2.START'],
+      ['share_distribution', 1, 'S2.SHARE'],
+      ['start_body', 1, 'S2.BODY'],
+    ]);
+    expect(batches.filter((items) => items.some((item) => item.request.kind === 'vbtc-ceremony'))).toHaveLength(1);
+    const sig = (message: string) => client.getSignature(message, privateKey);
+    const body = executeBody(calls);
+    expect(body.sessions).toEqual([
+      {
+        session_id: 'S1',
+        signatures: [
+          { key: 'start', signature: sig('S1.START'), timestamp: 100 },
+          { key: 'share_distribution', signature: sig('S1.SHARE'), timestamp: 101 },
+          { key: 'start_body', signature: sig('S1.BODY') },
+        ],
+      },
+      {
+        session_id: 'S2',
+        signatures: [
+          { key: 'start', signature: sig('S2.START'), timestamp: 102 },
+          { key: 'share_distribution', signature: sig('S2.SHARE'), timestamp: 103 },
+          { key: 'start_body', signature: sig('S2.BODY') },
+        ],
+      },
+    ]);
+    expect(body.start_signature).toBe(sig('S1.START'));
+    expect(body.share_distribution_signature).toBe(sig('S1.SHARE'));
   });
 
   test('a Spyglass without sessions gets the two texts it serves and no sessions field', async () => {
