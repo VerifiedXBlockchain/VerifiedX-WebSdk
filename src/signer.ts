@@ -33,8 +33,9 @@ interface SigningRequestBase {
   message: string;
   /**
    * Shared by every signature one user action needs (a vault creation signs
-   * three messages, a multi-input withdrawal two plus one per input), so a
-   * signer can approve the action once and sign its steps together.
+   * every text of each ceremony session plus an ownership proof, a
+   * multi-input withdrawal two plus one per input), so a signer can approve
+   * the action once and sign its steps together.
    */
   flowId: string;
 }
@@ -64,10 +65,20 @@ export type SigningRequest =
     })
   | (SigningRequestBase & {
       kind: 'vbtc-ceremony';
-      step: 'start' | 'share';
+      /**
+       * `start` and `share` are the `{sessionId}.{ownerAddress}.{timestamp}`
+       * leader texts; `other` is any further text the node asks the owner to
+       * sign for the session (see `key`).
+       */
+      step: 'start' | 'share' | 'other';
+      /** The text's key from the prepare response (`start`, `share_distribution`, ...); always set by the SDK. */
+      key?: string;
+      /** 0 for the ceremony's own session, 1 and up for the sessions of its reruns; always set by the SDK. */
+      attempt?: number;
       ceremonyId: string;
       sessionId: string;
       ownerAddress: string;
+      /** The text's own time, or the session's start time for a text that carries none. */
       timestamp: number;
     })
   | (SigningRequestBase & {
