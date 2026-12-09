@@ -71,10 +71,10 @@ export type SigningRequest =
        * sign for the session (see `key`).
        */
       step: 'start' | 'share' | 'other';
-      /** The text's key from the prepare response (`start`, `share_distribution`, ...). */
-      key: string;
-      /** 0 for the ceremony's own session, 1 and up for the sessions of its reruns. */
-      attempt: number;
+      /** The text's key from the prepare response (`start`, `share_distribution`, ...); always set by the SDK. */
+      key?: string;
+      /** 0 for the ceremony's own session, 1 and up for the sessions of its reruns; always set by the SDK. */
+      attempt?: number;
       ceremonyId: string;
       sessionId: string;
       ownerAddress: string;
