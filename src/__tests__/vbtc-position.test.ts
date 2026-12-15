@@ -148,6 +148,39 @@ describe('allocateVbtcInputs with share ranges', () => {
     expectAllowed(balances, allocation.inputs);
   });
 
+  test('a larger vault is skipped when a smaller one covers the move whole (Greptile, PR 55)', () => {
+    const balances: Record<string, number> = { a: 0.00015, b: 0.0001 };
+    expect(allocate(balances, 0.0001).inputs).toEqual([{ scIdentifier: 'b', amount: 0.0001 }]);
+  });
+
+  test('every amount a few small vaults can give is found, and only those', () => {
+    // Brute force over which vaults give what, in 1,000-sat steps, against the allocator.
+    const balances: Record<string, number> = { a: 0.0003, b: 0.00015, c: 0.0001, d: 0.00005 };
+    const ids = Object.keys(balances);
+    const steps = (id: string) => {
+      const sats = Math.round(balances[id] * 1e8);
+      const out = [0];
+      for (let t = 1_000; t <= sats; t += 1_000) if (holderMove(t / 1e8, balances[id]) === null) out.push(t);
+      return out;
+    };
+    const reachable = new Set<number>([0]);
+    for (const id of ids) {
+      const next = new Set<number>();
+      for (const sum of reachable) for (const t of steps(id)) next.add(sum + t);
+      next.forEach((v) => reachable.add(v));
+    }
+    for (let total = 1_000; total <= 60_000; total += 1_000) {
+      const allocation = allocate(balances, total / 1e8);
+      if (reachable.has(total)) {
+        expect([total, allocation.failure]).toEqual([total, undefined]);
+        expect(allocation.inputs.reduce((sum, i) => sum + Math.round(i.amount * 1e8), 0)).toBe(total);
+        expectAllowed(balances, allocation.inputs);
+      } else {
+        expect([total, allocation.failure]).toEqual([total, 'positionMinimum']);
+      }
+    }
+  });
+
   test('fails with positionMinimum when no split is allowed', () => {
     expect(allocate({ a: 0.00015 }, 0.0001)).toMatchObject({ inputs: [], failure: 'positionMinimum' });
     expect(allocate({ a: 0.0005, b: 0.0003 }, 0.00079)).toMatchObject({ inputs: [], failure: 'positionMinimum' });

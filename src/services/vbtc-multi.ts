@@ -76,49 +76,69 @@ function greedy(candidates: Candidate[], totalSats: number): { scIdentifier: str
   return takes;
 }
 
+/** The most steps rangedSplit searches before it gives up. */
+const RANGED_SPLIT_MAX_STEPS = 200_000;
+
 /**
- * A split of `totalSats` over the largest `k` vaults (k as small as it can be)
- * with every share in its vault's range: what the vaults keep (their balance
- * less `totalSats`) is left in as few vaults as can hold it, each keeping
- * between what its range requires and allows. Null when none is found.
+ * A split of `totalSats` with every share in its vault's range, over at most
+ * `maxInputs` vaults, or null when there is none (or the search runs past
+ * RANGED_SPLIT_MAX_STEPS). A depth-first search over the vaults, largest
+ * first, trying each as a whole share, then a partial one, then not at all;
+ * the partial shares chosen are carried as one interval of totals, so a
+ * split is found as soon as the total falls inside it.
  */
 function rangedSplit(
   candidates: Candidate[],
   totalSats: number,
   maxInputs: number,
 ): { scIdentifier: string; sats: number }[] | null {
-  const usable = candidates.filter((c) => (c.range ? c.range.whole || c.range.minSats <= c.range.maxSats : true));
-  let held = 0;
-  for (let k = 1; k <= Math.min(usable.length, maxInputs); k++) {
-    held += usable[k - 1].sats;
-    if (held < totalSats) continue;
-    const drawn = usable.slice(0, k);
-    const kept = held - totalSats;
-    // What each vault may keep when drawn partly: [sats - maxSats, sats - minSats], never all of it.
-    const keepRanges = drawn.map((c) => {
-      const minSats = c.range ? c.range.minSats : 1;
-      const maxSats = c.range ? Math.min(c.range.maxSats, c.sats) : c.sats;
-      return { c, low: c.sats - maxSats, high: c.sats - Math.max(minSats, 1), partial: minSats <= maxSats };
-    });
-    const mustKeep = keepRanges.filter((r) => r.c.range && !r.c.range.whole);
-    if (mustKeep.some((r) => !r.partial)) continue;
-    const optional = keepRanges.filter((r) => r.partial && !mustKeep.includes(r)).sort((a, b) => b.high - a.high);
-    for (let q = 0; q <= optional.length; q++) {
-      const keepers = [...mustKeep, ...optional.slice(0, q)];
-      const low = keepers.reduce((sum, r) => sum + r.low, 0);
-      const high = keepers.reduce((sum, r) => sum + r.high, 0);
-      if (kept < low || kept > high) continue;
-      const keeps = new Map<string, number>();
-      let extra = kept - low;
-      for (const r of keepers) {
-        const more = Math.min(extra, r.high - r.low);
-        keeps.set(r.c.scIdentifier, r.low + more);
-        extra -= more;
-      }
-      return drawn.map((c) => ({ scIdentifier: c.scIdentifier, sats: c.sats - (keeps.get(c.scIdentifier) ?? 0) }));
+  const n = candidates.length;
+  const partials = candidates.map((c) => {
+    const lo = Math.max(c.range ? c.range.minSats : 1, 1);
+    const hi = Math.min(c.range ? c.range.maxSats : c.sats, c.sats);
+    return lo <= hi ? { lo, hi } : null;
+  });
+  const wholes = candidates.map((c) => (c.range ? c.range.whole : true));
+  const restMax: number[] = new Array(n + 1).fill(0);
+  for (let i = n - 1; i >= 0; i--) restMax[i] = restMax[i + 1] + candidates[i].sats;
+
+  type Choice = { index: number; kind: 'whole' | 'partial' };
+  const chosen: Choice[] = [];
+  let steps = 0;
+
+  const search = (i: number, fixed: number, low: number, high: number): boolean => {
+    if (++steps > RANGED_SPLIT_MAX_STEPS) return false;
+    if (chosen.length > 0 && fixed + low <= totalSats && totalSats <= fixed + high) return true;
+    if (i === n || chosen.length === maxInputs) return false;
+    if (fixed + low > totalSats || fixed + high + restMax[i] < totalSats) return false;
+    const sats = candidates[i].sats;
+    if (wholes[i] && fixed + sats + low <= totalSats) {
+      chosen.push({ index: i, kind: 'whole' });
+      if (search(i + 1, fixed + sats, low, high)) return true;
+      chosen.pop();
     }
-  }
-  return null;
+    const partial = partials[i];
+    if (partial) {
+      chosen.push({ index: i, kind: 'partial' });
+      if (search(i + 1, fixed, low + partial.lo, high + partial.hi)) return true;
+      chosen.pop();
+    }
+    return search(i + 1, fixed, low, high);
+  };
+
+  if (!search(0, 0, 0, 0)) return null;
+
+  const fixed = chosen.filter((c) => c.kind === 'whole').reduce((sum, c) => sum + candidates[c.index].sats, 0);
+  let extra =
+    totalSats - fixed - chosen.reduce((sum, c) => sum + (c.kind === 'partial' ? partials[c.index]!.lo : 0), 0);
+  return chosen.map((c) => {
+    const candidate = candidates[c.index];
+    if (c.kind === 'whole') return { scIdentifier: candidate.scIdentifier, sats: candidate.sats };
+    const { lo, hi } = partials[c.index]!;
+    const more = Math.min(extra, hi - lo);
+    extra -= more;
+    return { scIdentifier: candidate.scIdentifier, sats: lo + more };
+  });
 }
 
 /**
@@ -130,9 +150,10 @@ function rangedSplit(
  * inputs.
  *
  * With `opts.shareRange`, a CLI split with a share the node would refuse is
- * replaced by one over the fewest largest vaults whose shares are all in
- * range, leaving what they keep spread over as few of them as can hold it;
- * when there is none the allocation fails with 'positionMinimum'.
+ * replaced by one whose shares are all in range, found by searching which
+ * vaults to draw whole, which partly and which not at all (larger vaults and
+ * whole shares first); when there is none the allocation fails with
+ * 'positionMinimum'.
  */
 export function allocateVbtcInputs(
   balances: Record<string, number>,
