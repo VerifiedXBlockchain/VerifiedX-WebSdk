@@ -31,47 +31,94 @@ export interface VbtcAllocation {
   /** Combined spendable balance across every candidate, after rounding. */
   available: number;
   failure?: VbtcAllocationFailure;
-  /** With failure 'positionMinimum': the node's rule a share broke, as `refusal` returned it. */
-  refusal?: string;
+}
+
+/** The shares one vault allows (see vbtcShareRange): whole, or a partial share from minSats to maxSats. */
+export interface VbtcAllocationShareRange {
+  whole: boolean;
+  minSats: number;
+  maxSats: number;
 }
 
 export interface VbtcAllocationOptions {
   /**
-   * Why the node would refuse drawing `input` from a vault where the sender
-   * holds `balance`, or null when it would not (see vbtcPositionRefusal). A
-   * vault whose share it refuses is passed over; when no allocation avoids a
-   * refusal the result fails with 'positionMinimum'.
+   * The shares the node allows drawing from vault `scIdentifier`, where the
+   * sender holds `balance`, or null when any share is allowed (see
+   * vbtcTokenShareRange). With it, every share the allocation returns is in
+   * its vault's range, or the allocation fails with 'positionMinimum'.
    */
-  refusal?: (input: VbtcAllocationInput, balance: number) => string | null;
+  shareRange?: (scIdentifier: string, balance: number) => VbtcAllocationShareRange | null;
 }
 
 interface Candidate {
   scIdentifier: string;
   sats: number;
+  range: VbtcAllocationShareRange | null;
 }
 
-function greedy(
+function allowed(candidate: Candidate, takeSats: number): boolean {
+  const range = candidate.range;
+  if (!range) return takeSats > 0 && takeSats <= candidate.sats;
+  if (takeSats === candidate.sats) return range.whole || (takeSats >= range.minSats && takeSats <= range.maxSats);
+  return takeSats >= range.minSats && takeSats <= range.maxSats;
+}
+
+/** The CLI's split: largest first, the last vault drawn partly. */
+function greedy(candidates: Candidate[], totalSats: number): { scIdentifier: string; sats: number }[] {
+  let remaining = totalSats;
+  const takes: { scIdentifier: string; sats: number }[] = [];
+  for (const candidate of candidates) {
+    if (remaining <= 0) break;
+    const take = Math.min(remaining, candidate.sats);
+    takes.push({ scIdentifier: candidate.scIdentifier, sats: take });
+    remaining -= take;
+  }
+  return takes;
+}
+
+/**
+ * A split of `totalSats` over the largest `k` vaults (k as small as it can be)
+ * with every share in its vault's range: what the vaults keep (their balance
+ * less `totalSats`) is left in as few vaults as can hold it, each keeping
+ * between what its range requires and allows. Null when none is found.
+ */
+function rangedSplit(
   candidates: Candidate[],
   totalSats: number,
-  refusal: VbtcAllocationOptions['refusal'],
-): { inputs: VbtcAllocationInput[]; remaining: number; refused: string | null } {
-  let remaining = totalSats;
-  let refused: string | null = null;
-  const inputs: VbtcAllocationInput[] = [];
-  for (const candidate of candidates) {
-    if (remaining <= 0) {
-      break;
+  maxInputs: number,
+): { scIdentifier: string; sats: number }[] | null {
+  const usable = candidates.filter((c) => (c.range ? c.range.whole || c.range.minSats <= c.range.maxSats : true));
+  let held = 0;
+  for (let k = 1; k <= Math.min(usable.length, maxInputs); k++) {
+    held += usable[k - 1].sats;
+    if (held < totalSats) continue;
+    const drawn = usable.slice(0, k);
+    const kept = held - totalSats;
+    // What each vault may keep when drawn partly: [sats - maxSats, sats - minSats], never all of it.
+    const keepRanges = drawn.map((c) => {
+      const minSats = c.range ? c.range.minSats : 1;
+      const maxSats = c.range ? Math.min(c.range.maxSats, c.sats) : c.sats;
+      return { c, low: c.sats - maxSats, high: c.sats - Math.max(minSats, 1), partial: minSats <= maxSats };
+    });
+    const mustKeep = keepRanges.filter((r) => r.c.range && !r.c.range.whole);
+    if (mustKeep.some((r) => !r.partial)) continue;
+    const optional = keepRanges.filter((r) => r.partial && !mustKeep.includes(r)).sort((a, b) => b.high - a.high);
+    for (let q = 0; q <= optional.length; q++) {
+      const keepers = [...mustKeep, ...optional.slice(0, q)];
+      const low = keepers.reduce((sum, r) => sum + r.low, 0);
+      const high = keepers.reduce((sum, r) => sum + r.high, 0);
+      if (kept < low || kept > high) continue;
+      const keeps = new Map<string, number>();
+      let extra = kept - low;
+      for (const r of keepers) {
+        const more = Math.min(extra, r.high - r.low);
+        keeps.set(r.c.scIdentifier, r.low + more);
+        extra -= more;
+      }
+      return drawn.map((c) => ({ scIdentifier: c.scIdentifier, sats: c.sats - (keeps.get(c.scIdentifier) ?? 0) }));
     }
-    const input = { scIdentifier: candidate.scIdentifier, amount: fromSats(Math.min(remaining, candidate.sats)) };
-    const reason = refusal ? refusal(input, fromSats(candidate.sats)) : null;
-    if (reason) {
-      refused = refused ?? reason;
-      continue;
-    }
-    inputs.push(input);
-    remaining -= toSats(input.amount);
   }
-  return { inputs, remaining, refused };
+  return null;
 }
 
 /**
@@ -82,10 +129,10 @@ function greedy(
  * total exactly — the node rejects any drift between TotalAmount and the
  * inputs.
  *
- * With `opts.refusal` a share the node would refuse is passed over. If the
- * largest-first split cannot avoid one, smallest-first is tried (it leaves the
- * partial share on a larger vault, where the remainder can stay above a
- * minimum) before the allocation fails with 'positionMinimum'.
+ * With `opts.shareRange`, a CLI split with a share the node would refuse is
+ * replaced by one over the fewest largest vaults whose shares are all in
+ * range, leaving what they keep spread over as few of them as can hold it;
+ * when there is none the allocation fails with 'positionMinimum'.
  */
 export function allocateVbtcInputs(
   balances: Record<string, number>,
@@ -93,8 +140,12 @@ export function allocateVbtcInputs(
   maxInputs: number = VBTC_MULTI_MAX_INPUTS,
   opts: VbtcAllocationOptions = {},
 ): VbtcAllocation {
-  const candidates = Object.entries(balances)
-    .map(([scIdentifier, balance]) => ({ scIdentifier, sats: toSats(balance) }))
+  const candidates: Candidate[] = Object.entries(balances)
+    .map(([scIdentifier, balance]) => ({
+      scIdentifier,
+      sats: toSats(balance),
+      range: opts.shareRange ? opts.shareRange(scIdentifier, balance) : null,
+    }))
     .filter((c) => c.sats > 0)
     .sort(
       (a, b) => b.sats - a.sats || (a.scIdentifier < b.scIdentifier ? -1 : a.scIdentifier > b.scIdentifier ? 1 : 0),
@@ -108,23 +159,17 @@ export function allocateVbtcInputs(
     return { inputs: [], available, failure: 'insufficientBalance' };
   }
 
-  let pass = greedy(candidates, totalSats, opts.refusal);
-  if (pass.remaining > 0 && pass.refused) {
-    const second = greedy([...candidates].reverse(), totalSats, opts.refusal);
-    if (second.remaining <= 0 && second.inputs.length <= maxInputs) {
-      pass = second;
-    }
+  let takes = greedy(candidates, totalSats);
+  const byId = new Map(candidates.map((c) => [c.scIdentifier, c]));
+  if (opts.shareRange && takes.some((t) => !allowed(byId.get(t.scIdentifier)!, t.sats))) {
+    const split = rangedSplit(candidates, totalSats, maxInputs);
+    if (!split) return { inputs: [], available, failure: 'positionMinimum' };
+    takes = split;
   }
-
-  if (pass.remaining > 0) {
-    return pass.refused
-      ? { inputs: [], available, failure: 'positionMinimum', refusal: pass.refused }
-      : { inputs: [], available, failure: 'insufficientBalance' };
-  }
-  if (pass.inputs.length > maxInputs) {
+  if (takes.length > maxInputs) {
     return { inputs: [], available, failure: 'tooManyInputs' };
   }
-  return { inputs: pass.inputs, available };
+  return { inputs: takes.map((t) => ({ scIdentifier: t.scIdentifier, amount: fromSats(t.sats) })), available };
 }
 
 /**

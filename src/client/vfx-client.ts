@@ -81,7 +81,13 @@ import {
   localTransactionFee,
 } from '../services/tx-build-session';
 import { VbtcAllocationInput, allocateVbtcInputs, vbtcMultiTransferData } from '../services/vbtc-multi';
-import { spendableVbtc, vbtcPositionMinimumApplies, vbtcTokenPositionRefusal } from '../services/vbtc-position';
+import {
+  VBTC_MIN_POSITION,
+  spendableVbtc,
+  vbtcPositionMinimumApplies,
+  vbtcTokenPositionRefusal,
+  vbtcTokenShareRange,
+} from '../services/vbtc-position';
 import {
   VBTC_MULTI_WITHDRAWAL_DEFAULT_MAX_FEE,
   VBTC_MULTI_WITHDRAWAL_FUNCTION,
@@ -1657,12 +1663,10 @@ export class VfxClient {
         balances[token.sc_identifier] = spendableVbtc(token, signer.address);
       }
       const allocation = allocateVbtcInputs(balances, params.totalAmount, undefined, {
-        refusal: positions ? this.positionRefusalFor(tokens, signer.address, true) : undefined,
+        shareRange: positions ? this.shareRangeFor(tokens, signer.address, true) : undefined,
       });
       if (allocation.failure === 'positionMinimum') {
-        throw new Error(
-          `transferVbtcMulti: no split of ${params.totalAmount} vBTC avoids a refused share: ${allocation.refusal}`,
-        );
+        throw new Error(`transferVbtcMulti: ${positionSplitRefusal(params.totalAmount)}`);
       }
       if (allocation.failure === 'insufficientBalance') {
         throw new Error(
@@ -2559,12 +2563,10 @@ export class VfxClient {
         balances[token.sc_identifier] = spendableVbtc(token, signer.address);
       }
       const allocation = allocateVbtcInputs(balances, params.totalAmount, VBTC_MULTI_WITHDRAWAL_MAX_INPUTS, {
-        refusal: positions ? this.positionRefusalFor(tokens, signer.address, false) : undefined,
+        shareRange: positions ? this.shareRangeFor(tokens, signer.address, false) : undefined,
       });
       if (allocation.failure === 'positionMinimum') {
-        throw new Error(
-          `${label}: no split of ${params.totalAmount} vBTC avoids a refused share: ${allocation.refusal}`,
-        );
+        throw new Error(`${label}: ${positionSplitRefusal(params.totalAmount)}`);
       }
       if (allocation.failure === 'insufficientBalance') {
         throw new Error(
@@ -3772,16 +3774,16 @@ export class VfxClient {
     if (refusal) throw new Error(`${label}: ${refusal}`);
   }
 
-  /** The position-minimum refusal of a share drawn from one of `tokens` by `holder`. */
-  private positionRefusalFor(
+  /** The shares `holder` may draw from each of `tokens` under the position minimum (null: no rule). */
+  private shareRangeFor(
     tokens: VbtcV2Token[],
     holder: string,
     isTransfer: boolean,
-  ): (input: VbtcAllocationInput) => string | null {
+  ): (scIdentifier: string) => ReturnType<typeof vbtcTokenShareRange> {
     const byId = new Map(tokens.map((token) => [token.sc_identifier, token]));
-    return (input) => {
-      const token = byId.get(input.scIdentifier);
-      return token ? vbtcTokenPositionRefusal(token, holder, input.amount, isTransfer) : null;
+    return (scIdentifier) => {
+      const token = byId.get(scIdentifier);
+      return token ? vbtcTokenShareRange(token, holder, isTransfer) : null;
     };
   }
 
@@ -4213,6 +4215,14 @@ function isTransientReadError(error: unknown): boolean {
   if (error instanceof VbtcNodeUnreachableError) return true;
   if (error instanceof VfxApiError) return error.status === undefined || error.status >= 500;
   return error instanceof TypeError || (error instanceof Error && ['AbortError', 'TimeoutError'].includes(error.name));
+}
+
+/** Why no split of `total` across the sender's vaults is one the node would take. */
+function positionSplitRefusal(total: number): string {
+  return (
+    `no split of ${total} vBTC across your vaults keeps to the vault position minimum: each share must be ` +
+    `at least ${VBTC_MIN_POSITION} vBTC or a whole position, and leave nothing or at least ${VBTC_MIN_POSITION} vBTC in its vault`
+  );
 }
 
 /**

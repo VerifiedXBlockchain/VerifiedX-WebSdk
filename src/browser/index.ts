@@ -182,6 +182,7 @@ export type {
   VbtcAllocationInput,
   VbtcAllocationFailure,
   VbtcAllocationOptions,
+  VbtcAllocationShareRange,
 } from '../services/vbtc-multi';
 export {
   VBTC_MIN_POSITION,
@@ -189,7 +190,10 @@ export {
   vbtcPositionMinimumApplies,
   vbtcPositionRefusal,
   vbtcTokenPositionRefusal,
+  vbtcShareRange,
+  vbtcTokenShareRange,
 } from '../services/vbtc-position';
+export type { VbtcShareRange } from '../services/vbtc-position';
 export { VFX_API_BASE_URL_MAINNET, VFX_API_BASE_URL_TESTNET, VFX_API_BASE_URL_DEVNET } from '../constants';
 export {
   TOKEN_BASE_ADDRESS,

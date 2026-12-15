@@ -89,3 +89,35 @@ export function vbtcTokenPositionRefusal(
     isTransfer,
   });
 }
+
+/**
+ * The shares the node allows drawing from one position: the whole balance
+ * when `whole`, and any partial share from `minSats` to `maxSats` (none when
+ * `minSats > maxSats`). The same rule as vbtcPositionRefusal, as a range an
+ * allocator can choose from.
+ */
+export interface VbtcShareRange {
+  whole: boolean;
+  minSats: number;
+  maxSats: number;
+}
+
+export function vbtcShareRange(params: { available: number; isOwner: boolean; isTransfer: boolean }): VbtcShareRange {
+  const balanceSats = toSats(params.available);
+  if (params.isOwner) {
+    return params.isTransfer
+      ? { whole: balanceSats >= VBTC_MIN_POSITION_SATS, minSats: VBTC_MIN_POSITION_SATS, maxSats: balanceSats }
+      : { whole: true, minSats: 1, maxSats: balanceSats };
+  }
+  return { whole: true, minSats: VBTC_MIN_POSITION_SATS, maxSats: balanceSats - VBTC_MIN_POSITION_SATS };
+}
+
+/** vbtcShareRange for `holder` on `token`, or null when the vault is not watched (no rule). */
+export function vbtcTokenShareRange(token: VbtcV2Token, holder: string, isTransfer: boolean): VbtcShareRange | null {
+  if (!token.is_watched) return null;
+  return vbtcShareRange({
+    available: spendableVbtc(token, holder),
+    isOwner: token.owner_address === holder,
+    isTransfer,
+  });
+}

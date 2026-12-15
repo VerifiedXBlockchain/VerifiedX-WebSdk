@@ -9,6 +9,7 @@ import {
   allocateVbtcInputs,
   vbtcPositionMinimumApplies,
   vbtcPositionRefusal,
+  vbtcShareRange,
   vbtcTokenPositionRefusal,
 } from '../index';
 import { Network } from '../constants';
@@ -97,9 +98,15 @@ describe('vbtcPositionRefusal mirrors Core', () => {
   });
 });
 
-describe('allocateVbtcInputs with a position refusal', () => {
-  const refusal = (balances: Record<string, number>) => (input: { scIdentifier: string; amount: number }) =>
-    holderMove(input.amount, balances[input.scIdentifier]);
+describe('allocateVbtcInputs with share ranges', () => {
+  // Every vault watched, the sender a holder (not the owner) on each.
+  const holderRange = (_id: string, balance: number) =>
+    vbtcShareRange({ available: balance, isOwner: false, isTransfer: false });
+  const allocate = (balances: Record<string, number>, total: number, maxInputs?: number) =>
+    allocateVbtcInputs(balances, total, maxInputs, { shareRange: holderRange });
+  const expectAllowed = (balances: Record<string, number>, inputs: { scIdentifier: string; amount: number }[]) => {
+    for (const input of inputs) expect(holderMove(input.amount, balances[input.scIdentifier])).toBeNull();
+  };
 
   test('without one, the CLI allocation is unchanged', () => {
     expect(allocateVbtcInputs({ a: 0.0005, b: 0.0003 }, 0.00055).inputs).toEqual([
@@ -108,26 +115,81 @@ describe('allocateVbtcInputs with a position refusal', () => {
     ]);
   });
 
-  test('a refused partial share is moved to a vault that can take it', () => {
-    const balances: Record<string, number> = { a: 0.0005, b: 0.0003 };
-    const allocation = allocateVbtcInputs(balances, 0.00055, undefined, { refusal: refusal(balances) });
-    expect(allocation.failure).toBeUndefined();
-    expect(allocation.inputs).toEqual([
-      { scIdentifier: 'b', amount: 0.0003 },
-      { scIdentifier: 'a', amount: 0.00025 },
+  test('a CLI split the node allows is kept as it is', () => {
+    expect(allocate({ a: 0.0005, b: 0.0003 }, 0.0006).inputs).toEqual([
+      { scIdentifier: 'a', amount: 0.0005 },
+      { scIdentifier: 'b', amount: 0.0001 },
     ]);
-    for (const input of allocation.inputs) expect(holderMove(input.amount, balances[input.scIdentifier])).toBeNull();
   });
 
-  test('fails with the rule when no split avoids a refusal', () => {
-    const balances = { a: 0.00015 };
-    const allocation = allocateVbtcInputs(balances, 0.0001, undefined, { refusal: refusal(balances) });
-    expect(allocation).toMatchObject({ inputs: [], failure: 'positionMinimum' });
-    expect(allocation.refusal).toMatch(/keeps nothing or at least 0.0001/);
+  test('a refused partial share is replaced by one the vaults allow', () => {
+    const balances: Record<string, number> = { a: 0.0005, b: 0.0003 };
+    const allocation = allocate(balances, 0.00055);
+    expect(allocation.failure).toBeUndefined();
+    expect(allocation.inputs.reduce((sum, i) => sum + Math.round(i.amount * 1e8), 0)).toBe(55_000);
+    expectAllowed(balances, allocation.inputs);
+  });
+
+  test('two equal vaults each give part when neither can be drawn whole (Greptile, PR 55)', () => {
+    const balances: Record<string, number> = { a: 0.0003, b: 0.0003 };
+    const allocation = allocate(balances, 0.00035);
+    expect(allocation.failure).toBeUndefined();
+    expect(allocation.inputs).toHaveLength(2);
+    expect(allocation.inputs.reduce((sum, i) => sum + Math.round(i.amount * 1e8), 0)).toBe(35_000);
+    expectAllowed(balances, allocation.inputs);
+  });
+
+  test('a third vault is drawn when two cannot leave a valid remainder', () => {
+    // 0.00079 from 0.0005 + 0.0003 leaves 0.00001, too little to keep anywhere.
+    const balances: Record<string, number> = { a: 0.0005, b: 0.0003, c: 0.0002 };
+    const allocation = allocate(balances, 0.00079);
+    expect(allocation.failure).toBeUndefined();
+    expect(allocation.inputs.reduce((sum, i) => sum + Math.round(i.amount * 1e8), 0)).toBe(79_000);
+    expectAllowed(balances, allocation.inputs);
+  });
+
+  test('fails with positionMinimum when no split is allowed', () => {
+    expect(allocate({ a: 0.00015 }, 0.0001)).toMatchObject({ inputs: [], failure: 'positionMinimum' });
+    expect(allocate({ a: 0.0005, b: 0.0003 }, 0.00079)).toMatchObject({ inputs: [], failure: 'positionMinimum' });
     // Not enough at all is still insufficientBalance.
-    expect(allocateVbtcInputs(balances, 0.001, undefined, { refusal: refusal(balances) }).failure).toBe(
-      'insufficientBalance',
-    );
+    expect(allocate({ a: 0.00015 }, 0.001).failure).toBe('insufficientBalance');
+  });
+
+  test('a split never uses more vaults than maxInputs', () => {
+    expect(allocate({ a: 0.0003, b: 0.0003 }, 0.00035, 1).failure).toBe('positionMinimum');
+  });
+
+  test('vbtcShareRange matches vbtcPositionRefusal at every amount of a small position', () => {
+    for (const [isOwner, isTransfer] of [
+      [false, false],
+      [false, true],
+      [true, false],
+      [true, true],
+    ]) {
+      for (const balanceSats of [5_000, 10_000, 15_000, 20_000, 35_000]) {
+        const range = vbtcShareRange({ available: balanceSats / 1e8, isOwner, isTransfer });
+        for (let take = 1_000; take <= balanceSats; take += 1_000) {
+          const inRange =
+            take === balanceSats
+              ? range.whole || (take >= range.minSats && take <= range.maxSats)
+              : take >= range.minSats && take <= range.maxSats;
+          const refusal = vbtcPositionRefusal({
+            scIdentifier: 'v',
+            amount: take / 1e8,
+            available: balanceSats / 1e8,
+            isOwner,
+            isTransfer,
+          });
+          expect([isOwner, isTransfer, balanceSats, take, inRange]).toEqual([
+            isOwner,
+            isTransfer,
+            balanceSats,
+            take,
+            refusal === null,
+          ]);
+        }
+      }
+    }
   });
 });
 
@@ -147,7 +209,7 @@ describe('the client checks the position minimum before preparing', () => {
       .catch((e) => e);
     expect(error).toBeInstanceOf(Error);
     expect(error.message).toMatch(
-      /^requestWithdrawalMulti: no split of 0.00000854 vBTC avoids a refused share: A holder on vault v1 moves at least 0.0001/,
+      /^requestWithdrawalMulti: no split of 0.00000854 vBTC across your vaults keeps to the vault position minimum/,
     );
     expect(calls.some((c) => c.url.includes('/prepare/'))).toBe(false);
   });

@@ -119,6 +119,7 @@ export type {
   VbtcAllocationInput,
   VbtcAllocationFailure,
   VbtcAllocationOptions,
+  VbtcAllocationShareRange,
 } from './services/vbtc-multi';
 export {
   VBTC_MIN_POSITION,
@@ -126,7 +127,10 @@ export {
   vbtcPositionMinimumApplies,
   vbtcPositionRefusal,
   vbtcTokenPositionRefusal,
+  vbtcShareRange,
+  vbtcTokenShareRange,
 } from './services/vbtc-position';
+export type { VbtcShareRange } from './services/vbtc-position';
 export { isOtherNetworksAddress, assertRecipientOnNetwork } from './services/recipient';
 // Spyglass wallet reads and the relay's block_addresses event
 export { isBlockAddressesEvent, parseBlockAddressesEvent, blockAddressesTouching } from './services/socket-events';
