@@ -2,7 +2,7 @@ import { SignerError, VfxClient } from '../index';
 import KeypairService from '../services/keypair-service';
 import { Network } from '../constants';
 import { HashableTransaction, transactionHash } from '../services/transaction-hash';
-import { installFetch, textResponse } from './helpers/mock-fetch';
+import { installVbtcFetch, textResponse } from './helpers/mock-fetch';
 
 const service = new KeypairService(Network.Testnet);
 const privateKey = '47412619788fecb0ea0b152d1398e5ec742223d14dd8f46121b80cc0b1260ba5';
@@ -14,7 +14,7 @@ const keypair = {
 const RECIPIENT = 'xRecipient00000000000000000000000';
 
 function install(verify: unknown, send: unknown) {
-  return installFetch({
+  return installVbtcFetch({
     '/raw/timestamp/': () => textResponse('1700000000'),
     '/raw/nonce/': () => textResponse('7'),
     '/raw/hash/': (_u: string, init?: RequestInit) => ({
@@ -81,7 +81,7 @@ describe('throwOnRefusal on sends', () => {
 
 describe('Greptile review fixes', () => {
   test('prepared vBTC sends honour the client option, keeping the prepared hash and reason', async () => {
-    installFetch({
+    installVbtcFetch({
       '/btc/vbtc-v2/transfer/prepare/': () => ({ success: true, Hash: 'PREPARED_HASH', Fee: 1 }),
       '/btc/vbtc-v2/transfer/send/': () => ({ success: false, message: 'Insufficient vBTC balance' }),
     });
@@ -131,7 +131,7 @@ describe('throwOnRefusal on the NFT writes', () => {
   };
 
   function installNft() {
-    return installFetch({
+    return installVbtcFetch({
       '/raw/timestamp/': () => textResponse('1700000000'),
       '/raw/nonce/': () => textResponse('7'),
       '/raw/hash/': (_u: string, init?: RequestInit) => ({
@@ -226,7 +226,7 @@ describe('throwOnRefusal and a signer that refuses to sign', () => {
   });
 
   test('prepared vBTC sends: the signer error unchanged by default, SignerError with throwOnRefusal', async () => {
-    const { calls } = installFetch({
+    const { calls } = installVbtcFetch({
       '/btc/vbtc-v2/transfer/prepare/': () => ({ success: true, Hash: 'PREPARED_HASH', Fee: 1 }),
       '/btc/vbtc-v2/transfer/send/': () => ({ success: true, hash: 'PREPARED_HASH' }),
     });
@@ -252,7 +252,7 @@ describe('node_message on prepared vBTC sends (Spyglass 78)', () => {
     });
 
   test('with throwOnRefusal, a 500 carrying the node reason is a definite TransactionRefusedError', async () => {
-    installFetch({
+    installVbtcFetch({
       '/btc/vbtc-v2/transfer/prepare/': () => ({ success: true, Hash: 'PREPARED_HASH', Fee: 1 }),
       '/btc/vbtc-v2/transfer/send/': () => refusedBy('Insufficient vBTC balance'),
     });
@@ -264,25 +264,31 @@ describe('node_message on prepared vBTC sends (Spyglass 78)', () => {
   });
 
   test('no node reason (the node did not answer), or no throwOnRefusal: still TransactionDispatchError', async () => {
-    installFetch({
+    installVbtcFetch({
       '/btc/vbtc-v2/transfer/prepare/': () => ({ success: true, Hash: 'PREPARED_HASH', Fee: 1 }),
       '/btc/vbtc-v2/transfer/send/': () => refusedBy(null),
     });
-    await expect(new VfxClient('testnet', { throwOnRefusal: true }).transferVbtc(transfer)).rejects.toMatchObject({
-      name: 'TransactionDispatchError',
-      hash: 'PREPARED_HASH',
-    });
-    installFetch({
+    const lost = await new VfxClient('testnet', { throwOnRefusal: true }).transferVbtc(transfer).catch((e) => e);
+    expect(lost).toMatchObject({ name: 'TransactionDispatchError', hash: 'PREPARED_HASH', nodeMessage: null });
+    expect(lost.message).toMatch(/may or may not have been accepted/);
+    installVbtcFetch({
       '/btc/vbtc-v2/transfer/prepare/': () => ({ success: true, Hash: 'PREPARED_HASH', Fee: 1 }),
       '/btc/vbtc-v2/transfer/send/': () => refusedBy('Insufficient vBTC balance'),
     });
-    await expect(new VfxClient('testnet').transferVbtc(transfer)).rejects.toMatchObject({
+    // Without throwOnRefusal the class stays, but it carries the reason and says nothing was sent.
+    const refused = await new VfxClient('testnet').transferVbtc(transfer).catch((e) => e);
+    expect(refused).toMatchObject({
       name: 'TransactionDispatchError',
+      hash: 'PREPARED_HASH',
+      nodeMessage: 'Insufficient vBTC balance',
     });
+    expect(refused.message).toBe(
+      'The node refused transaction PREPARED_HASH: Insufficient vBTC balance. Nothing was sent.',
+    );
   });
 
   test('a success: false body prefers node_message as the reason', async () => {
-    installFetch({
+    installVbtcFetch({
       '/btc/vbtc-v2/transfer/prepare/': () => ({ success: true, Hash: 'PREPARED_HASH', Fee: 1 }),
       '/btc/vbtc-v2/transfer/send/': () => ({ success: false, message: 'Failed', node_message: 'Bad nonce' }),
     });

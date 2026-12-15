@@ -2,7 +2,7 @@ import { VfxClient } from '../index';
 import KeypairService from '../services/keypair-service';
 import { VBTC_MULTI_MAX_INPUTS, allocateVbtcInputs, vbtcMultiTransferData } from '../services/vbtc-multi';
 import { Network, TxType } from '../constants';
-import { CapturedCall, installFetch, textResponse } from './helpers/mock-fetch';
+import { CapturedCall, installVbtcFetch, textResponse } from './helpers/mock-fetch';
 
 const keypairService = new KeypairService(Network.Testnet);
 const privateKey = '47412619788fecb0ea0b152d1398e5ec742223d14dd8f46121b80cc0b1260ba5';
@@ -97,7 +97,7 @@ describe('VfxClient.transferVbtcMulti', () => {
     tokens: unknown[],
     overrides: Record<string, () => unknown> = {},
   ): { calls: CapturedCall[] } {
-    return installFetch({
+    return installVbtcFetch({
       [`/btc/vbtc-v2/${address}/`]: () => ({ results: tokens }),
       '/raw/timestamp/': () => textResponse('1700000000'),
       '/raw/nonce/': () => textResponse('7'),
@@ -163,7 +163,9 @@ describe('VfxClient.transferVbtcMulti', () => {
     const result = await client.transferVbtcMulti({ toAddress: RECIPIENT, totalAmount: 0.75, privateKey });
     expect(result).toEqual({ transactionHash: 'SENT', inputs: [{ scIdentifier: 'sc-big', amount: 0.75 }] });
     expect(calls.some((c) => c.url.includes('/raw/'))).toBe(false);
-    expect((calls[1].body as Record<string, unknown>).sc_identifier).toBe('sc-big');
+    expect(
+      (calls.find((c) => c.url.includes('/transfer/prepare/'))!.body as Record<string, unknown>).sc_identifier,
+    ).toBe('sc-big');
   });
 
   test('explicit inputs skip the balance lookup', async () => {

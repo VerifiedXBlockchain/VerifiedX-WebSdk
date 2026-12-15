@@ -8,7 +8,7 @@ import { VfxClient } from '../index';
 import KeypairService from '../services/keypair-service';
 import { RawTransactionService } from '../services/raw-transaction-service';
 import { Network } from '../constants';
-import { CapturedCall, FetchHandler, installFetch, jsonResponse, textResponse } from './helpers/mock-fetch';
+import { CapturedCall, FetchHandler, installVbtcFetch, jsonResponse, textResponse } from './helpers/mock-fetch';
 
 const keypairService = new KeypairService(Network.Testnet);
 const privateKey = '47412619788fecb0ea0b152d1398e5ec742223d14dd8f46121b80cc0b1260ba5';
@@ -20,7 +20,7 @@ const keypair = {
 const NAMED = keypairService.addressFromPrivate('11'.repeat(32));
 
 function installPipeline(extra: Record<string, FetchHandler> = {}): { calls: CapturedCall[] } {
-  return installFetch({
+  return installVbtcFetch({
     '/addresses/adnr/someone.vfx/': () => ({ address: NAMED, domain: 'someone.vfx' }),
     '/addresses/adnr/ghost.vfx/': () => jsonResponse({ detail: 'not found' }, 404),
     '/addresses/adnr/': () => jsonResponse({ detail: 'down' }, 503),

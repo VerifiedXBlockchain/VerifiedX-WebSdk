@@ -8,6 +8,13 @@
 - **`getVbtcDepositAddress(scIdentifier, expectedOwner)`**: the Bitcoin deposit address of the vault on chain under that UID, given only when `expectedOwner` owns it. A contract UID alone does not say whose vault it names, and Bitcoin sent to a vault credits its owner, so use this before showing a deposit address or sending Bitcoin to it. Throws `VaultOwnerMismatchError` (`scIdentifier`, `expectedOwner`, `actualOwner`) when the vault has another owner or is being transferred to one.
 - **`vbtcDepositAddressFor(token, expectedOwner)`**: the same check on a `VbtcV2Token` already fetched, with no network call. In the Node and browser builds.
 - `CreateVbtcResult.depositAddress` is unchanged; its doc now says to confirm the address with `getVbtcDepositAddress` once the create is on chain.
+- **The position minimum on watched vaults (Core's `BtcVaultLedger.MinPositionBtc`).** A holder on a watched vault moves at least 0.0001 vBTC or everything it has, and keeps nothing or at least 0.0001 vBTC; the vault's owner is held only to a transfer's 0.0001. On testnet (and the devnet) `transferVbtc` and `requestWithdrawal` read the vault after approval and throw before preparing when the node would refuse the move, and `transferVbtcMulti` and `requestWithdrawalMulti` allocate around the rule (largest vault first as before, smallest first when that is the only way) or throw when no split avoids a refused share. Explicit multi-vault `inputs` still skip the balance lookup and this check. Mainnet's activation height is unset, so nothing is checked there. The SDK's smallest withdrawal (`feeRate * 154 + 546` sats, 854 at 2 sat/vB) is below this minimum for a holder who keeps a position, which the node refused with a reason the SDK did not show.
+- **`vbtcPositionRefusal`, `vbtcTokenPositionRefusal`, `vbtcPositionMinimumApplies`, `VBTC_MIN_POSITION`, `VBTC_MIN_POSITION_SATS`**: the rule itself, for a wallet to check an amount as it is typed. In the Node and browser builds.
+- **`allocateVbtcInputs(balances, total, maxInputs, { refusal })`**: an optional fourth argument that passes over shares `refusal` would refuse. Without it the allocation is unchanged. A new failure, `'positionMinimum'`, carries the rule in `refusal`. Type `VbtcAllocationOptions`.
+
+### Changed
+
+- **A node refusal no longer reads as a lost answer.** When Spyglass relays the node's refusal reason with its error answer and the client does not set `throwOnRefusal`, the error is still a `TransactionDispatchError` but now carries `nodeMessage` and reads "The node refused transaction <hash>: <reason>. Nothing was sent." instead of saying the node's response was not received. With `throwOnRefusal` it is a `TransactionRefusedError`, as before.
 
 ## 9.1.4
 

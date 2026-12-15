@@ -24,13 +24,54 @@ export interface VbtcAllocationInput {
   amount: number;
 }
 
-export type VbtcAllocationFailure = 'insufficientBalance' | 'tooManyInputs';
+export type VbtcAllocationFailure = 'insufficientBalance' | 'tooManyInputs' | 'positionMinimum';
 
 export interface VbtcAllocation {
   inputs: VbtcAllocationInput[];
   /** Combined spendable balance across every candidate, after rounding. */
   available: number;
   failure?: VbtcAllocationFailure;
+  /** With failure 'positionMinimum': the node's rule a share broke, as `refusal` returned it. */
+  refusal?: string;
+}
+
+export interface VbtcAllocationOptions {
+  /**
+   * Why the node would refuse drawing `input` from a vault where the sender
+   * holds `balance`, or null when it would not (see vbtcPositionRefusal). A
+   * vault whose share it refuses is passed over; when no allocation avoids a
+   * refusal the result fails with 'positionMinimum'.
+   */
+  refusal?: (input: VbtcAllocationInput, balance: number) => string | null;
+}
+
+interface Candidate {
+  scIdentifier: string;
+  sats: number;
+}
+
+function greedy(
+  candidates: Candidate[],
+  totalSats: number,
+  refusal: VbtcAllocationOptions['refusal'],
+): { inputs: VbtcAllocationInput[]; remaining: number; refused: string | null } {
+  let remaining = totalSats;
+  let refused: string | null = null;
+  const inputs: VbtcAllocationInput[] = [];
+  for (const candidate of candidates) {
+    if (remaining <= 0) {
+      break;
+    }
+    const input = { scIdentifier: candidate.scIdentifier, amount: fromSats(Math.min(remaining, candidate.sats)) };
+    const reason = refusal ? refusal(input, fromSats(candidate.sats)) : null;
+    if (reason) {
+      refused = refused ?? reason;
+      continue;
+    }
+    inputs.push(input);
+    remaining -= toSats(input.amount);
+  }
+  return { inputs, remaining, refused };
 }
 
 /**
@@ -40,11 +81,17 @@ export interface VbtcAllocation {
  * default). Works in whole satoshis so the inputs sum to the
  * total exactly — the node rejects any drift between TotalAmount and the
  * inputs.
+ *
+ * With `opts.refusal` a share the node would refuse is passed over. If the
+ * largest-first split cannot avoid one, smallest-first is tried (it leaves the
+ * partial share on a larger vault, where the remainder can stay above a
+ * minimum) before the allocation fails with 'positionMinimum'.
  */
 export function allocateVbtcInputs(
   balances: Record<string, number>,
   total: number,
   maxInputs: number = VBTC_MULTI_MAX_INPUTS,
+  opts: VbtcAllocationOptions = {},
 ): VbtcAllocation {
   const candidates = Object.entries(balances)
     .map(([scIdentifier, balance]) => ({ scIdentifier, sats: toSats(balance) }))
@@ -53,26 +100,31 @@ export function allocateVbtcInputs(
       (a, b) => b.sats - a.sats || (a.scIdentifier < b.scIdentifier ? -1 : a.scIdentifier > b.scIdentifier ? 1 : 0),
     );
 
-  const available = fromSats(candidates.reduce((sum, c) => sum + c.sats, 0));
+  const availableSats = candidates.reduce((sum, c) => sum + c.sats, 0);
+  const available = fromSats(availableSats);
+  const totalSats = toSats(total);
 
-  let remaining = toSats(total);
-  const inputs: VbtcAllocationInput[] = [];
-  for (const candidate of candidates) {
-    if (remaining <= 0) {
-      break;
-    }
-    const take = Math.min(remaining, candidate.sats);
-    inputs.push({ scIdentifier: candidate.scIdentifier, amount: fromSats(take) });
-    remaining -= take;
-  }
-
-  if (remaining > 0) {
+  if (availableSats < totalSats) {
     return { inputs: [], available, failure: 'insufficientBalance' };
   }
-  if (inputs.length > maxInputs) {
+
+  let pass = greedy(candidates, totalSats, opts.refusal);
+  if (pass.remaining > 0 && pass.refused) {
+    const second = greedy([...candidates].reverse(), totalSats, opts.refusal);
+    if (second.remaining <= 0 && second.inputs.length <= maxInputs) {
+      pass = second;
+    }
+  }
+
+  if (pass.remaining > 0) {
+    return pass.refused
+      ? { inputs: [], available, failure: 'positionMinimum', refusal: pass.refused }
+      : { inputs: [], available, failure: 'insufficientBalance' };
+  }
+  if (pass.inputs.length > maxInputs) {
     return { inputs: [], available, failure: 'tooManyInputs' };
   }
-  return { inputs, available };
+  return { inputs: pass.inputs, available };
 }
 
 /**

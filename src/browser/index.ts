@@ -177,7 +177,19 @@ export {
 export { InvalidVaultKeyError } from '../services/vault-keys';
 export { VaultOwnerMismatchError, vbtcDepositAddressFor } from '../services/vbtc-deposit-address';
 export type { VaultKeyRole } from '../services/vault-keys';
-export type { VbtcAllocation, VbtcAllocationInput, VbtcAllocationFailure } from '../services/vbtc-multi';
+export type {
+  VbtcAllocation,
+  VbtcAllocationInput,
+  VbtcAllocationFailure,
+  VbtcAllocationOptions,
+} from '../services/vbtc-multi';
+export {
+  VBTC_MIN_POSITION,
+  VBTC_MIN_POSITION_SATS,
+  vbtcPositionMinimumApplies,
+  vbtcPositionRefusal,
+  vbtcTokenPositionRefusal,
+} from '../services/vbtc-position';
 export { VFX_API_BASE_URL_MAINNET, VFX_API_BASE_URL_TESTNET, VFX_API_BASE_URL_DEVNET } from '../constants';
 export {
   TOKEN_BASE_ADDRESS,

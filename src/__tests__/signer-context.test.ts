@@ -5,7 +5,7 @@ import KeypairService from '../services/keypair-service';
 import { Network } from '../constants';
 import { Signer, SigningBatchItem, SigningIntent, SigningRequest, sha256Hex } from '../signer';
 import { hashPreimage, transactionHash, HashableTransaction } from '../services/transaction-hash';
-import { installFetch, textResponse } from './helpers/mock-fetch';
+import { installVbtcFetch, textResponse } from './helpers/mock-fetch';
 
 const curve = new EC.ec('secp256k1');
 const keypairService = new KeypairService(Network.Testnet);
@@ -30,7 +30,7 @@ const nodeHash = (_url: string, init?: RequestInit) => ({
 });
 
 function installRawPipeline(overrides: Record<string, (url: string, init?: RequestInit) => unknown> = {}) {
-  return installFetch({
+  return installVbtcFetch({
     '/raw/timestamp/': () => textResponse('1700000000'),
     '/raw/nonce/': () => textResponse('7'),
     '/raw/fee/': () => ({ Result: 'Success', Fee: 0.00025 }),
@@ -93,7 +93,7 @@ describe('backward compatibility: a one-argument signDigest', () => {
   );
 
   test('a vBTC transfer signs the prepared hash exactly as before', async () => {
-    const { calls } = installFetch({
+    const { calls } = installVbtcFetch({
       '/btc/vbtc-v2/transfer/prepare/': () => ({ success: true, Hash: 'PREPARED_HASH', Fee: 1 }),
       '/btc/vbtc-v2/transfer/send/': () => ({ success: true, Hash: 'SENT' }),
     });
@@ -185,7 +185,7 @@ describe('signing requests reach the signer', () => {
   });
 
   test('a vault creation is one flow: ceremony start and share, ownership, then the transaction', async () => {
-    installFetch(ceremonyMocks());
+    installVbtcFetch(ceremonyMocks());
     const { signer, requests } = recordingSigner();
     await new VfxClient('testnet').createVbtcToken(createParams(signer));
 
@@ -202,7 +202,7 @@ describe('signing requests reach the signer', () => {
   });
 
   test('signBatch, when present, signs the ceremony pair in one call', async () => {
-    installFetch(ceremonyMocks());
+    installVbtcFetch(ceremonyMocks());
     const batches: SigningBatchItem[][] = [];
     const { signer, requests } = recordingSigner({
       async signBatch(items: SigningBatchItem[]) {
@@ -220,7 +220,7 @@ describe('signing requests reach the signer', () => {
   });
 
   test('approve runs before the ceremony is prepared, and throwing from it cancels with no request made', async () => {
-    const { calls } = installFetch(ceremonyMocks());
+    const { calls } = installVbtcFetch(ceremonyMocks());
     const order: string[] = [];
     const intents: SigningIntent[] = [];
     const { signer } = recordingSigner({
@@ -233,7 +233,7 @@ describe('signing requests reach the signer', () => {
     expect(order).toEqual(['approve:0']);
     expect(intents[0]).toMatchObject({ action: 'vbtc-create', ownerAddress: address, ticker: 'MTK' });
 
-    const refused = installFetch(ceremonyMocks());
+    const refused = installVbtcFetch(ceremonyMocks());
     const { signer: refusing } = recordingSigner({
       approve() {
         throw new Error('user declined');
@@ -269,7 +269,7 @@ describe('signing requests reach the signer', () => {
   });
 
   test('a multi-input withdrawal signs start, share and each later input as one flow', async () => {
-    installFetch({
+    installVbtcFetch({
       '/btc/vbtc-v2/withdraw/complete/prepare/': () => ({
         success: true,
         SessionId: 'SES_W',
@@ -318,23 +318,23 @@ describe('signing requests reach the signer', () => {
 
   test("a prepared transaction whose HashPreimage does not hash to its Hash is refused unless hashMode is 'server'", async () => {
     const preimage = 'PREIMAGE_TEXT';
-    installFetch(ceremonyMocks({ HashPreimage: preimage, Hash: 'NOT_THE_HASH' }));
+    installVbtcFetch(ceremonyMocks({ HashPreimage: preimage, Hash: 'NOT_THE_HASH' }));
     const { signer } = recordingSigner();
     await expect(new VfxClient('testnet').createVbtcToken(createParams(signer))).rejects.toMatchObject({
       name: 'TransactionHashMismatchError',
     });
     // throwOnRefusal wraps only the signer's own failures in SignerError.
-    installFetch(ceremonyMocks({ HashPreimage: preimage, Hash: 'NOT_THE_HASH' }));
+    installVbtcFetch(ceremonyMocks({ HashPreimage: preimage, Hash: 'NOT_THE_HASH' }));
     await expect(
       new VfxClient('testnet', { throwOnRefusal: true }).createVbtcToken(createParams(recordingSigner().signer)),
     ).rejects.toMatchObject({ name: 'TransactionHashMismatchError' });
 
-    installFetch(ceremonyMocks({ HashPreimage: preimage, Hash: hashPreimage(preimage) }));
+    installVbtcFetch(ceremonyMocks({ HashPreimage: preimage, Hash: hashPreimage(preimage) }));
     const { signer: ok, requests } = recordingSigner();
     await new VfxClient('testnet').createVbtcToken(createParams(ok));
     expect(requests[3]).toMatchObject({ kind: 'transaction', hashPreimage: preimage });
 
-    installFetch(ceremonyMocks({ HashPreimage: preimage, Hash: 'NOT_THE_HASH' }));
+    installVbtcFetch(ceremonyMocks({ HashPreimage: preimage, Hash: 'NOT_THE_HASH' }));
     await expect(
       new VfxClient('testnet', { hashMode: 'server' }).createVbtcToken(createParams(recordingSigner().signer)),
     ).resolves.toMatchObject({ transactionHash: 'CREATE_TX_HASH' });
@@ -529,14 +529,14 @@ describe('every prepared vBTC action is approved before it is prepared', () => {
         }),
     },
   ])('$name asks first, and a decline sends nothing', async ({ action, mocks, run }) => {
-    const { calls } = installFetch(mocks);
+    const { calls } = installVbtcFetch(mocks);
     const { signer, approvals, requests } = approvingSigner(calls);
     await run(new VfxClient('testnet'), signer);
     expect(approvals).toHaveLength(1);
     expect(approvals[0]).toMatchObject({ intent: { action }, requestsBefore: 0 });
     expect(requests.every((r) => r.flowId === approvals[0].intent.flowId)).toBe(true);
 
-    const declined = installFetch(mocks);
+    const declined = installVbtcFetch(mocks);
     await expect(run(new VfxClient('testnet'), approvingSigner(declined.calls, true).signer)).rejects.toThrow(
       'declined',
     );
@@ -546,7 +546,7 @@ describe('every prepared vBTC action is approved before it is prepared', () => {
   test('a prepared withdrawal request without ToAddress is addressed to the requestor, as Core builds it', async () => {
     // Core's GetRawRequestWithdrawalTxData answer: ToAddress = RequestorAddress
     // in the transaction, but no ToAddress (and no Amount) in the JSON.
-    const { calls } = installFetch({
+    const { calls } = installVbtcFetch({
       '/btc/vbtc-v2/withdraw/request/prepare/': () => ({
         success: true,
         Hash: 'REQ',
@@ -576,7 +576,7 @@ describe('every prepared vBTC action is approved before it is prepared', () => {
   });
 
   test('requestWithdrawal is one approval and one flow, through FROST and the completion record', async () => {
-    const { calls } = installFetch({
+    const { calls } = installVbtcFetch({
       '/btc/vbtc-v2/withdraw/request/prepare/': () => ({ success: true, Hash: 'REQ', Fee: 1 }),
       '/btc/vbtc-v2/withdraw/request/send/': () => ({ success: true, Hash: 'WR_HASH' }),
       ...frostMocks,
@@ -603,7 +603,7 @@ describe('every prepared vBTC action is approved before it is prepared', () => {
   });
 
   test('completeWithdrawal carries its approved flow into the completion record', async () => {
-    const { calls } = installFetch(frostMocks);
+    const { calls } = installVbtcFetch(frostMocks);
     const { signer, approvals, requests } = approvingSigner(calls);
     await new VfxClient('testnet').completeWithdrawal({
       scIdentifier: 'sc-1',

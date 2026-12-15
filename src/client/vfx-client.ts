@@ -81,6 +81,7 @@ import {
   localTransactionFee,
 } from '../services/tx-build-session';
 import { VbtcAllocationInput, allocateVbtcInputs, vbtcMultiTransferData } from '../services/vbtc-multi';
+import { spendableVbtc, vbtcPositionMinimumApplies, vbtcTokenPositionRefusal } from '../services/vbtc-position';
 import {
   VBTC_MULTI_WITHDRAWAL_DEFAULT_MAX_FEE,
   VBTC_MULTI_WITHDRAWAL_FUNCTION,
@@ -1608,6 +1609,7 @@ export class VfxClient {
       toAddress,
       amount: params.amount,
     });
+    await this.assertVbtcPosition(params.scIdentifier, params.fromAddress, params.amount, true, 'transferVbtc');
     const prepared = await this.vbtcV2ApiClient.prepareTransfer({
       sc_identifier: params.scIdentifier,
       from_address: params.fromAddress,
@@ -1635,7 +1637,7 @@ export class VfxClient {
     totalAmount: number;
     privateKey?: string;
     signer?: Signer;
-    /** Skip the balance lookup and allocation: the exact contracts and amounts to draw. */
+    /** Skip the balance lookup and allocation: the exact contracts and amounts to draw (a single one is still checked against the position minimum, as transferVbtc). */
     inputs?: VbtcAllocationInput[];
   }): Promise<VbtcMultiTransferResult> => {
     this.assertNotDryRun('transferVbtcMulti');
@@ -1647,14 +1649,21 @@ export class VfxClient {
     const toAddress = await this.resolveRecipient(params.toAddress, 'transferVbtcMulti');
 
     let inputs = params.inputs;
+    const positions = vbtcPositionMinimumApplies(this.network);
     if (!inputs) {
       const tokens = await this.vbtcV2ApiClient.getTokensForAddress(signer.address);
       const balances: Record<string, number> = {};
       for (const token of tokens) {
-        balances[token.sc_identifier] =
-          token.available_balances?.[signer.address] ?? token.addresses?.[signer.address] ?? 0;
+        balances[token.sc_identifier] = spendableVbtc(token, signer.address);
       }
-      const allocation = allocateVbtcInputs(balances, params.totalAmount);
+      const allocation = allocateVbtcInputs(balances, params.totalAmount, undefined, {
+        refusal: positions ? this.positionRefusalFor(tokens, signer.address, true) : undefined,
+      });
+      if (allocation.failure === 'positionMinimum') {
+        throw new Error(
+          `transferVbtcMulti: no split of ${params.totalAmount} vBTC avoids a refused share: ${allocation.refusal}`,
+        );
+      }
       if (allocation.failure === 'insufficientBalance') {
         throw new Error(
           `Insufficient vBTC: ${allocation.available} available across ${Object.keys(balances).length} contracts, ${
@@ -1904,6 +1913,14 @@ export class VfxClient {
       feeRate: params.feeRate,
       inputs: [{ scIdentifier: params.scIdentifier, amount: params.amount }],
     });
+
+    await this.assertVbtcPosition(
+      params.scIdentifier,
+      params.requestorAddress,
+      params.amount,
+      false,
+      'requestWithdrawal',
+    );
 
     // Step 1: Request (Type 27)
     const requestPrep = await this.vbtcV2ApiClient.prepareWithdrawRequest({
@@ -2511,7 +2528,7 @@ export class VfxClient {
     /** Local key of the requester. Pass either this or `signer`. */
     privateKey?: string;
     signer?: Signer;
-    /** The exact vaults and amounts; skips the balance lookup. Must sum to `totalAmount`. */
+    /** The exact vaults and amounts; skips the balance lookup and the position-minimum check. Must sum to `totalAmount`. */
     inputs?: VbtcAllocationInput[];
     /** Allocate only from these vaults (for example the ones the chain watches). */
     vaults?: string[];
@@ -2532,16 +2549,23 @@ export class VfxClient {
     const maxFee = params.maxFee ?? VBTC_MULTI_WITHDRAWAL_DEFAULT_MAX_FEE;
 
     let inputs = params.inputs;
+    const positions = vbtcPositionMinimumApplies(this.network);
     if (!inputs) {
       const tokens = await this.vbtcV2ApiClient.getTokensForAddress(signer.address);
       const allowed = params.vaults ? new Set(params.vaults) : null;
       const balances: Record<string, number> = {};
       for (const token of tokens) {
         if (allowed && !allowed.has(token.sc_identifier)) continue;
-        balances[token.sc_identifier] =
-          token.available_balances?.[signer.address] ?? token.addresses?.[signer.address] ?? 0;
+        balances[token.sc_identifier] = spendableVbtc(token, signer.address);
       }
-      const allocation = allocateVbtcInputs(balances, params.totalAmount, VBTC_MULTI_WITHDRAWAL_MAX_INPUTS);
+      const allocation = allocateVbtcInputs(balances, params.totalAmount, VBTC_MULTI_WITHDRAWAL_MAX_INPUTS, {
+        refusal: positions ? this.positionRefusalFor(tokens, signer.address, false) : undefined,
+      });
+      if (allocation.failure === 'positionMinimum') {
+        throw new Error(
+          `${label}: no split of ${params.totalAmount} vBTC avoids a refused share: ${allocation.refusal}`,
+        );
+      }
       if (allocation.failure === 'insufficientBalance') {
         throw new Error(
           `${label}: insufficient vBTC: ${allocation.available} available across ${
@@ -3729,6 +3753,38 @@ export class VfxClient {
     return domainWithoutSuffix(details.adnr);
   }
 
+  /**
+   * Throws when the node would refuse moving `amount` out of `holder`'s
+   * position on vault `scIdentifier` for the position minimum (see
+   * vbtcPositionRefusal), read from the vault's Spyglass balances. Nothing on
+   * a network where the node does not enforce it yet.
+   */
+  private async assertVbtcPosition(
+    scIdentifier: string,
+    holder: string,
+    amount: number,
+    isTransfer: boolean,
+    label: string,
+  ): Promise<void> {
+    if (!vbtcPositionMinimumApplies(this.network)) return;
+    const token = await this.vbtcV2ApiClient.getTokenDetail(scIdentifier);
+    const refusal = vbtcTokenPositionRefusal(token, holder, amount, isTransfer);
+    if (refusal) throw new Error(`${label}: ${refusal}`);
+  }
+
+  /** The position-minimum refusal of a share drawn from one of `tokens` by `holder`. */
+  private positionRefusalFor(
+    tokens: VbtcV2Token[],
+    holder: string,
+    isTransfer: boolean,
+  ): (input: VbtcAllocationInput) => string | null {
+    const byId = new Map(tokens.map((token) => [token.sc_identifier, token]));
+    return (input) => {
+      const token = byId.get(input.scIdentifier);
+      return token ? vbtcTokenPositionRefusal(token, holder, input.amount, isTransfer) : null;
+    };
+  }
+
   private assertPrepared(response: PreparedTransactionResponse | undefined, label: string): void {
     if (!response?.success || !response.Hash) {
       throw new Error(`${label} failed: ${JSON.stringify(response)}`);
@@ -4016,11 +4072,13 @@ export class VfxClient {
       // Spyglass 78+ answers a send the node refused with a 500 that carries
       // the node's reason as `node_message` (null when the node did not
       // answer). With a reason the refusal is definite, not a lost answer.
-      const nodeMessage = this.throwOnRefusal ? nodeMessageOf(error) : null;
-      if (nodeMessage) {
+      // Without throwOnRefusal it stays a TransactionDispatchError, as it
+      // always was, but carries the reason and says nothing was sent.
+      const nodeMessage = nodeMessageOf(error);
+      if (nodeMessage && this.throwOnRefusal) {
         throw new TransactionRefusedError(hash, nodeMessage);
       }
-      throw new TransactionDispatchError(hash, error);
+      throw new TransactionDispatchError(hash, error, nodeMessage);
     }
     if (this.throwOnRefusal && sent?.success === false) {
       const body = sent as unknown as { node_message?: unknown; message?: unknown; Message?: unknown };
