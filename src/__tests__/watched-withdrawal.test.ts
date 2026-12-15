@@ -12,7 +12,7 @@ import {
   VfxClient,
   parseWatchedWithdrawal,
 } from '../index';
-import { CapturedCall, FetchHandler, installFetch, jsonResponse, textResponse } from './helpers/mock-fetch';
+import { CapturedCall, FetchHandler, installVbtcFetch, jsonResponse, textResponse } from './helpers/mock-fetch';
 
 const PREPARE = '/btc/vbtc-v2/withdraw/complete/prepare/';
 
@@ -200,21 +200,21 @@ describe('parseWatchedWithdrawal', () => {
 
 describe('getWithdrawalPin', () => {
   test('returns the state for a watched vault, including a closed one answered with HTTP 500', async () => {
-    installFetch({ [PREPARE]: sequence(pinned, released) });
+    installVbtcFetch({ [PREPARE]: sequence(pinned, released) });
     const params = { scIdentifier: 'sc-1', withdrawalRequestHash: 'WR_HASH', requestorAddress };
     expect((await client.getWithdrawalPin(params))?.state).toBe('Pinned');
     expect((await client.getWithdrawalPin(params))?.state).toBe('Released');
   });
 
   test('returns null for a vault the chain does not watch', async () => {
-    installFetch({ [PREPARE]: frostPreparation });
+    installVbtcFetch({ [PREPARE]: frostPreparation });
     expect(
       await client.getWithdrawalPin({ scIdentifier: 'sc-1', withdrawalRequestHash: 'WR_HASH', requestorAddress }),
     ).toBeNull();
   });
 
   test('an Unreachable answer throws instead of reading as not watched', async () => {
-    installFetch({
+    installVbtcFetch({
       [PREPARE]: () =>
         jsonResponse({ success: false, message: 'timed out', raw: { Success: false, Unreachable: true } }, 500),
     });
@@ -224,7 +224,7 @@ describe('getWithdrawalPin', () => {
   });
 
   test('a 500 that is not JSON still throws', async () => {
-    installFetch({ [PREPARE]: () => textResponse('Bad Gateway', 500) });
+    installVbtcFetch({ [PREPARE]: () => textResponse('Bad Gateway', 500) });
     await expect(
       client.getWithdrawalPin({ scIdentifier: 'sc-1', withdrawalRequestHash: 'WR_HASH', requestorAddress }),
     ).rejects.toThrow(/status: 500/);
@@ -233,7 +233,7 @@ describe('getWithdrawalPin', () => {
 
 describe('completeWithdrawal on a watched vault', () => {
   test('waits for the request to be recorded, then resolves paid when Bitcoin has paid it', async () => {
-    const { calls } = installFetch({ [PREPARE]: sequence(notMinedYet, notMinedYet, paid) });
+    const { calls } = installVbtcFetch({ [PREPARE]: sequence(notMinedYet, notMinedYet, paid) });
     const phases: string[] = [];
     const result = await client.completeWithdrawal({
       ...completeParams(),
@@ -251,7 +251,7 @@ describe('completeWithdrawal on a watched vault', () => {
   });
 
   test('a withdrawal being paid resolves paid: false with its state, without throwing', async () => {
-    const { calls } = installFetch({ [PREPARE]: sequence(notMinedYet, pinned) });
+    const { calls } = installVbtcFetch({ [PREPARE]: sequence(notMinedYet, pinned) });
     const result = await client.completeWithdrawal(completeParams());
     expect(result).toMatchObject({
       withdrawalRequestHash: 'WR_HASH',
@@ -264,7 +264,7 @@ describe('completeWithdrawal on a watched vault', () => {
   });
 
   test('a request still not mined at timeoutMs resolves paid: false rather than throwing', async () => {
-    installFetch({ [PREPARE]: notMinedYet });
+    installVbtcFetch({ [PREPARE]: notMinedYet });
     const result = await client.completeWithdrawal({ ...completeParams(), pollIntervalMs: 5, timeoutMs: 30 });
     expect(result.paid).toBe(false);
     expect(result.watched?.notMinedYet).toBe(true);
@@ -283,7 +283,7 @@ describe('completeWithdrawal on a watched vault', () => {
     const lost = (): Response => {
       throw new TypeError('fetch failed');
     };
-    installFetch({
+    installVbtcFetch({
       [PREPARE]: sequence(notMinedYet, lost, unreachable, () => textResponse('Bad Gateway', 502), pinned),
     });
     const result = await client.completeWithdrawal(completeParams());
@@ -295,7 +295,7 @@ describe('completeWithdrawal on a watched vault', () => {
     const lost = (): Response => {
       throw new TypeError('fetch failed');
     };
-    installFetch({ [PREPARE]: sequence(notMinedYet, lost) });
+    installVbtcFetch({ [PREPARE]: sequence(notMinedYet, lost) });
     const result = await client.completeWithdrawal({ ...completeParams(), pollIntervalMs: 5, timeoutMs: 40 });
     expect(result.paid).toBe(false);
     expect(result.lastError).toMatch(
@@ -310,7 +310,7 @@ describe('completeWithdrawal on a watched vault', () => {
     };
     const unreachable = (): Response =>
       jsonResponse({ success: false, message: 'timed out', raw: { Success: false, Unreachable: true } }, 500);
-    const { calls } = installFetch({ [PREPARE]: sequence(lost, unreachable, pinned) });
+    const { calls } = installVbtcFetch({ [PREPARE]: sequence(lost, unreachable, pinned) });
     const result = await client.completeWithdrawal(completeParams());
     expect(result).toMatchObject({ paid: false, watched: { state: 'Pinned' } });
     expect(result.lastError).toBeUndefined();
@@ -319,7 +319,7 @@ describe('completeWithdrawal on a watched vault', () => {
   });
 
   test('a first read still Unreachable at the deadline throws, taking it as neither watched nor FROST', async () => {
-    const { calls } = installFetch({
+    const { calls } = installVbtcFetch({
       [PREPARE]: () =>
         jsonResponse({ success: false, message: 'timed out', raw: { Success: false, Unreachable: true } }, 500),
     });
@@ -330,7 +330,7 @@ describe('completeWithdrawal on a watched vault', () => {
   });
 
   test('a first read refused with a 4xx is not retried', async () => {
-    const { calls } = installFetch({
+    const { calls } = installVbtcFetch({
       [PREPARE]: () => jsonResponse({ success: false, message: 'owner_address required' }, 400),
     });
     await expect(client.completeWithdrawal(completeParams())).rejects.toThrow(/status: 400/);
@@ -338,12 +338,12 @@ describe('completeWithdrawal on a watched vault', () => {
   });
 
   test('stops on a real answer that the vault is not watched', async () => {
-    installFetch({ [PREPARE]: sequence(notMinedYet, frostPreparation) });
+    installVbtcFetch({ [PREPARE]: sequence(notMinedYet, frostPreparation) });
     await expect(client.completeWithdrawal(completeParams())).rejects.toThrow(/now answers that it is not/);
   });
 
   test('a withdrawal closed unpaid throws VbtcWithdrawalClosedError', async () => {
-    const { calls } = installFetch({ [PREPARE]: sequence(notMinedYet, released) });
+    const { calls } = installVbtcFetch({ [PREPARE]: sequence(notMinedYet, released) });
     await expect(client.completeWithdrawal(completeParams())).rejects.toMatchObject({
       name: 'VbtcWithdrawalClosedError',
       withdrawalRequestHash: 'WR_HASH',
@@ -352,7 +352,7 @@ describe('completeWithdrawal on a watched vault', () => {
   });
 
   test('requestWithdrawal resolves the pending result for a watched vault', async () => {
-    installFetch({
+    installVbtcFetch({
       '/btc/vbtc-v2/withdraw/request/prepare/': () => ({ success: true, Hash: 'REQ_PREP_HASH', Fee: 1 }),
       '/btc/vbtc-v2/withdraw/request/send/': () => ({ success: true, Hash: 'WR_HASH' }),
       [PREPARE]: sequence(notMinedYet, pinned),
@@ -364,7 +364,7 @@ describe('completeWithdrawal on a watched vault', () => {
   });
 
   test('requestWithdrawal passes a closed withdrawal through instead of calling it incomplete', async () => {
-    installFetch({
+    installVbtcFetch({
       '/btc/vbtc-v2/withdraw/request/prepare/': () => ({ success: true, Hash: 'REQ_PREP_HASH', Fee: 1 }),
       '/btc/vbtc-v2/withdraw/request/send/': () => ({ success: true, Hash: 'WR_HASH' }),
       [PREPARE]: released,
@@ -377,7 +377,7 @@ describe('completeWithdrawal on a watched vault', () => {
 
 describe('bumpWithdrawalFee and releaseWithdrawal', () => {
   function installRaw(overrides: Record<string, FetchHandler> = {}): { calls: CapturedCall[] } {
-    return installFetch({
+    return installVbtcFetch({
       [PREPARE]: pinned,
       '/raw/timestamp/': () => textResponse('1700000000'),
       '/raw/nonce/': () => textResponse('7'),

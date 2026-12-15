@@ -469,20 +469,30 @@ export class TransactionRefusedError extends Error {
  * pre-dispatch failures. `null` means the transaction definitely did not send;
  * this means it might have. Check the chain for `hash` before resending, or a
  * retry risks broadcasting the same spend twice.
+ *
+ * The one exception is `nodeMessage`: when Spyglass relays the node's own
+ * refusal reason with its error answer, the node answered and refused, so
+ * nothing was sent and the message says so. Callers that set
+ * `throwOnRefusal` get a TransactionRefusedError for that case instead.
  */
 export class TransactionDispatchError extends Error {
   readonly hash: string;
   readonly cause: unknown;
+  /** The node's refusal reason, when it answered and refused; null when its answer was lost. */
+  readonly nodeMessage: string | null;
 
-  constructor(hash: string, cause: unknown) {
+  constructor(hash: string, cause: unknown, nodeMessage: string | null = null) {
     const detail = cause instanceof Error ? cause.message : String(cause);
     super(
-      `Transaction ${hash} was dispatched but the node's response was not received: ${detail}. ` +
-        `It may or may not have been accepted -- check the chain for this hash before resending.`,
+      nodeMessage
+        ? `The node refused transaction ${hash}: ${nodeMessage}. Nothing was sent.`
+        : `Transaction ${hash} was dispatched but the node's response was not received: ${detail}. ` +
+            `It may or may not have been accepted -- check the chain for this hash before resending.`,
     );
     this.name = 'TransactionDispatchError';
     this.hash = hash;
     this.cause = cause;
+    this.nodeMessage = nodeMessage;
     Object.setPrototypeOf(this, TransactionDispatchError.prototype);
   }
 }

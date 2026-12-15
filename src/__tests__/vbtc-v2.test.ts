@@ -1,6 +1,6 @@
 import { VaultOwnerMismatchError, VfxClient, vbtcDepositAddressFor } from '../index';
 import { VbtcProgressEvent } from '../types';
-import { installFetch } from './helpers/mock-fetch';
+import { installVbtcFetch } from './helpers/mock-fetch';
 
 describe('vBTC V2 — dryRun guard', () => {
   test('all mutating vBTC flows throw immediately on a dryRun client', async () => {
@@ -51,7 +51,7 @@ describe('vBTC V2 — read methods', () => {
 
   test('getVbtcTokens unwraps results array', async () => {
     const fakeToken = { sc_identifier: 'sc-1', owner_address: 'xAddr' } as const;
-    installFetch({
+    installVbtcFetch({
       '/btc/vbtc-v2/xAddr/': () => ({ results: [fakeToken] }),
     });
 
@@ -62,7 +62,7 @@ describe('vBTC V2 — read methods', () => {
 
   test('getVbtcTokenDetail returns the token object', async () => {
     const fakeToken = { sc_identifier: 'sc-1', addresses: { xA: 100 } };
-    installFetch({
+    installVbtcFetch({
       '/btc/vbtc-v2/detail/sc-1/': () => fakeToken,
     });
 
@@ -80,12 +80,12 @@ describe('vBTC V2 — read methods', () => {
     });
 
     test("gives the address of the expected owner's vault", async () => {
-      installFetch({ '/btc/vbtc-v2/detail/sc-1/': () => vault() });
+      installVbtcFetch({ '/btc/vbtc-v2/detail/sc-1/': () => vault() });
       await expect(client.getVbtcDepositAddress('sc-1', 'xOwner')).resolves.toBe('tb1qdeposit');
     });
 
     test('refuses a vault that has another owner, naming both', async () => {
-      installFetch({ '/btc/vbtc-v2/detail/sc-1/': () => vault({ owner_address: 'xSomeoneElse' }) });
+      installVbtcFetch({ '/btc/vbtc-v2/detail/sc-1/': () => vault({ owner_address: 'xSomeoneElse' }) });
       const refused = await client.getVbtcDepositAddress('sc-1', 'xOwner').catch((e) => e);
       expect(refused).toBeInstanceOf(VaultOwnerMismatchError);
       expect(refused).toMatchObject({ scIdentifier: 'sc-1', expectedOwner: 'xOwner', actualOwner: 'xSomeoneElse' });
@@ -99,7 +99,7 @@ describe('vBTC V2 — read methods', () => {
     });
 
     test('refuses when no owner is expected', async () => {
-      installFetch({ '/btc/vbtc-v2/detail/sc-1/': () => vault() });
+      installVbtcFetch({ '/btc/vbtc-v2/detail/sc-1/': () => vault() });
       await expect(client.getVbtcDepositAddress('sc-1', '')).rejects.toBeInstanceOf(VaultOwnerMismatchError);
     });
 
@@ -112,7 +112,7 @@ describe('vBTC V2 — read methods', () => {
   });
 
   test('getVbtcTokens returns empty array if results missing', async () => {
-    installFetch({
+    installVbtcFetch({
       '/btc/vbtc-v2/xAddr/': () => ({}),
     });
 
@@ -136,7 +136,7 @@ describe('vBTC V2 — transferVbtc', () => {
 
   test('calls prepare then send and forwards hash/signature/public_key', async () => {
     const expectedHash = 'PREPARED_HASH_ABC';
-    const { calls } = installFetch({
+    const { calls } = installVbtcFetch({
       '/btc/vbtc-v2/transfer/prepare/': () => ({ success: true, Hash: expectedHash, Fee: 1 }),
       '/btc/vbtc-v2/transfer/send/': () => ({ success: true, Hash: 'SENT_HASH_XYZ' }),
     });
@@ -151,17 +151,19 @@ describe('vBTC V2 — transferVbtc', () => {
 
     expect(result).toEqual({ transactionHash: 'SENT_HASH_XYZ' });
 
-    expect(calls).toHaveLength(2);
-    expect(calls[0].url).toContain('/btc/vbtc-v2/transfer/prepare/');
-    expect(calls[0].body).toEqual({
+    // The vault is read first for the position minimum (testnet enforces it).
+    expect(calls).toHaveLength(3);
+    expect(calls[0].url).toContain('/btc/vbtc-v2/detail/sc-1/');
+    expect(calls[1].url).toContain('/btc/vbtc-v2/transfer/prepare/');
+    expect(calls[1].body).toEqual({
       sc_identifier: 'sc-1',
       from_address: 'xFrom',
       to_address: 'xTo',
       amount: 5,
     });
 
-    expect(calls[1].url).toContain('/btc/vbtc-v2/transfer/send/');
-    const sendBody = calls[1].body as { hash: string; signature: string; public_key: string };
+    expect(calls[2].url).toContain('/btc/vbtc-v2/transfer/send/');
+    const sendBody = calls[2].body as { hash: string; signature: string; public_key: string };
     expect(sendBody.hash).toBe(expectedHash);
 
     const expectedSignature = client.getSignature(expectedHash, privateKey);
@@ -172,7 +174,7 @@ describe('vBTC V2 — transferVbtc', () => {
   });
 
   test('throws when prepare returns success: false', async () => {
-    installFetch({
+    installVbtcFetch({
       '/btc/vbtc-v2/transfer/prepare/': () => ({ success: false, message: 'nope' }),
     });
 
@@ -202,7 +204,7 @@ describe('vBTC V2 — cancelWithdrawal', () => {
   });
 
   test('signs the prepare hash and sends', async () => {
-    const { calls } = installFetch({
+    const { calls } = installVbtcFetch({
       '/btc/vbtc-v2/withdraw/cancel/prepare/': () => ({ success: true, Hash: 'CANCEL_HASH', Fee: 0 }),
       '/btc/vbtc-v2/withdraw/cancel/send/': () => ({ success: true, Hash: 'CANCEL_TX' }),
     });
@@ -245,7 +247,7 @@ describe('vBTC V2 — createVbtcToken', () => {
     const shareMessage = 'SHARE_MSG';
     const shareTimestamp = 1700000001;
 
-    const { calls } = installFetch({
+    const { calls } = installVbtcFetch({
       '/btc/vbtc-v2/ceremony/prepare/': () => ({
         success: true,
         ceremony_id: 'CER_1',
@@ -342,7 +344,7 @@ describe('vBTC V2 — createVbtcToken', () => {
   });
 
   test('throws if ceremony status reports Failed', async () => {
-    installFetch({
+    installVbtcFetch({
       '/btc/vbtc-v2/ceremony/prepare/': () => ({
         success: true,
         ceremony_id: 'CER_F',
@@ -390,7 +392,7 @@ describe('vBTC V2 — requestWithdrawal', () => {
   });
 
   test('runs full 4-step flow: request → FROST → broadcast → completion', async () => {
-    const { calls } = installFetch({
+    const { calls } = installVbtcFetch({
       '/btc/vbtc-v2/withdraw/request/prepare/': () => ({ success: true, Hash: 'REQ_PREP_HASH', Fee: 1 }),
       '/btc/vbtc-v2/withdraw/request/send/': () => ({ success: true, Hash: 'WR_HASH' }),
       '/btc/vbtc-v2/withdraw/complete/prepare/': () => ({
@@ -470,7 +472,7 @@ describe('vBTC V2 — requestWithdrawal', () => {
     // must carry the CALLER's real values so the node can build a transient
     // request instead of failing with "Withdrawal request not found"
     // (2026-06-12 first mainnet V2 withdrawal).
-    const { calls } = installFetch({
+    const { calls } = installVbtcFetch({
       '/btc/vbtc-v2/withdraw/request/prepare/': () => ({ success: true, Hash: 'REQ_PREP_HASH' }),
       '/btc/vbtc-v2/withdraw/request/send/': () => ({ success: true, Hash: 'WR_HASH' }),
       '/btc/vbtc-v2/withdraw/complete/prepare/': () => ({
@@ -519,7 +521,7 @@ describe('vBTC V2 — requestWithdrawal', () => {
   });
 
   test('throws if FROST job reports failed', async () => {
-    installFetch({
+    installVbtcFetch({
       '/btc/vbtc-v2/withdraw/request/prepare/': () => ({ success: true, Hash: 'REQ_PREP_HASH' }),
       '/btc/vbtc-v2/withdraw/request/send/': () => ({ success: true, Hash: 'WR_HASH' }),
       '/btc/vbtc-v2/withdraw/complete/prepare/': () => ({
@@ -556,7 +558,7 @@ describe('vBTC V2 — requestWithdrawal', () => {
   });
 
   test('refuses a payout under 546 sats after the fee before any request', async () => {
-    const { calls } = installFetch({});
+    const { calls } = installVbtcFetch({});
     // 3 sat/vB: 462 sats of fee, so 792 sats leaves 330: Core's builder accepts it, a watched vault refuses it.
     await expect(
       client.requestWithdrawal({
@@ -599,7 +601,7 @@ describe('vBTC V2 — withdrawal completion failure stays resumable', () => {
   });
 
   test('a failed FROST ceremony still surfaces the on-chain request hash', async () => {
-    installFetch({
+    installVbtcFetch({
       '/btc/vbtc-v2/withdraw/request/prepare/': () => ({ success: true, Hash: 'REQ_PREP_HASH', Fee: 1 }),
       '/btc/vbtc-v2/withdraw/request/send/': () => ({ success: true, Hash: 'WR_HASH' }),
       '/btc/vbtc-v2/withdraw/complete/prepare/': () => ({
@@ -628,7 +630,7 @@ describe('vBTC V2 — withdrawal completion failure stays resumable', () => {
   });
 
   test('the underlying failure reason is preserved, not swallowed', async () => {
-    installFetch({
+    installVbtcFetch({
       '/btc/vbtc-v2/withdraw/request/prepare/': () => ({ success: true, Hash: 'REQ_PREP_HASH', Fee: 1 }),
       '/btc/vbtc-v2/withdraw/request/send/': () => ({ success: true, Hash: 'WR_HASH' }),
       '/btc/vbtc-v2/withdraw/complete/prepare/': () => ({
@@ -642,7 +644,7 @@ describe('vBTC V2 — withdrawal completion failure stays resumable', () => {
   });
 
   test('a request that never reached the chain does not masquerade as resumable', async () => {
-    installFetch({
+    installVbtcFetch({
       '/btc/vbtc-v2/withdraw/request/prepare/': () => ({ success: false, message: 'nope' }),
     });
 
@@ -708,7 +710,7 @@ describe('vBTC V2 — a post-broadcast failure must never advise re-signing', ()
   });
 
   test('Type 28 failure surfaces the txid and forbids completeWithdrawal', async () => {
-    installFetch({
+    installVbtcFetch({
       ...throughBroadcast(),
       '/btc/vbtc-v2/withdraw/complete/tx/prepare/': () => ({ success: false, message: 'node unreachable' }),
     });
@@ -726,7 +728,7 @@ describe('vBTC V2 — a post-broadcast failure must never advise re-signing', ()
   });
 
   test('a post-broadcast failure is not reported as merely incomplete', async () => {
-    installFetch({
+    installVbtcFetch({
       ...throughBroadcast(),
       '/btc/vbtc-v2/withdraw/complete/tx/prepare/': () => ({ success: false, message: 'node unreachable' }),
     });
@@ -739,7 +741,7 @@ describe('vBTC V2 — a post-broadcast failure must never advise re-signing', ()
   });
 
   test('an accepted broadcast with no txid is flagged unrecoverable, not retryable', async () => {
-    installFetch({
+    installVbtcFetch({
       ...throughBroadcast(),
       '/btc/broadcast/': () => ({ success: true }),
     });
@@ -752,7 +754,7 @@ describe('vBTC V2 — a post-broadcast failure must never advise re-signing', ()
   });
 
   test('a rejected broadcast stays pre-broadcast and remains resumable', async () => {
-    installFetch({
+    installVbtcFetch({
       ...throughBroadcast(),
       '/btc/broadcast/': () => ({ success: false, message: 'min relay fee not met' }),
     });
@@ -766,7 +768,7 @@ describe('vBTC V2 — a post-broadcast failure must never advise re-signing', ()
 
   test('recordWithdrawalCompletion records a broadcast withdrawal without re-signing', async () => {
     const seen: string[] = [];
-    installFetch({
+    installVbtcFetch({
       '/btc/vbtc-v2/withdraw/complete/tx/prepare/': () => {
         seen.push('prepare');
         return { success: true, Hash: 'COMPLETION_PREP', Fee: 1 };
@@ -799,7 +801,7 @@ describe('vBTC V2 — a post-broadcast failure must never advise re-signing', ()
   });
 
   test('recording refuses to proceed without a txid', async () => {
-    installFetch({});
+    installVbtcFetch({});
     await expect(
       client.recordWithdrawalCompletion({
         scIdentifier: 'sc-1',
@@ -858,7 +860,7 @@ describe('vBTC V2 — FROST polling tolerates job registration lag', () => {
 
   test('rides out transient not-yet-registered failures and still completes', async () => {
     let polls = 0;
-    installFetch({
+    installVbtcFetch({
       ...upToPolling(),
       '/btc/vbtc-v2/withdraw/complete/status/JOB_F/': () => {
         polls += 1;
@@ -883,7 +885,7 @@ describe('vBTC V2 — FROST polling tolerates job registration lag', () => {
   });
 
   test('a persistent failure still aborts rather than polling to the deadline', async () => {
-    installFetch({
+    installVbtcFetch({
       ...upToPolling(),
       '/btc/vbtc-v2/withdraw/complete/status/JOB_F/': () => ({
         success: false,
@@ -896,7 +898,7 @@ describe('vBTC V2 — FROST polling tolerates job registration lag', () => {
   });
 
   test('multi-input prepare gets every start message signed, input 0 in the legacy field', async () => {
-    const { calls } = installFetch({
+    const { calls } = installVbtcFetch({
       '/btc/vbtc-v2/withdraw/complete/prepare/': () => ({
         success: true,
         SessionId: 'SES_W',
@@ -950,7 +952,7 @@ describe('vBTC V2 — FROST polling tolerates job registration lag', () => {
   });
 
   test('single-input prepare keeps the execute payload byte-compatible (no start_signatures key)', async () => {
-    const { calls } = installFetch({
+    const { calls } = installVbtcFetch({
       ...upToPolling(),
       '/btc/vbtc-v2/withdraw/complete/status/JOB_F/': () => ({
         success: true,
@@ -972,7 +974,7 @@ describe('vBTC V2 — FROST polling tolerates job registration lag', () => {
   });
 
   test('a retryable FROST failure names the code and says to retry fresh', async () => {
-    installFetch({
+    installVbtcFetch({
       ...upToPolling(),
       '/btc/vbtc-v2/withdraw/complete/status/JOB_F/': () => ({
         success: false,
@@ -1026,7 +1028,7 @@ describe('vBTC V2 — external signer', () => {
 
   test('transferVbtc signs through the signer and posts the same signature a local key would', async () => {
     const expectedHash = 'PREPARED_HASH_ABC';
-    const { calls } = installFetch({
+    const { calls } = installVbtcFetch({
       '/btc/vbtc-v2/transfer/prepare/': () => ({ success: true, Hash: expectedHash, Fee: 1 }),
       '/btc/vbtc-v2/transfer/send/': () => ({ success: true, Hash: 'SENT_HASH_XYZ' }),
     });
@@ -1040,7 +1042,11 @@ describe('vBTC V2 — external signer', () => {
     });
 
     expect(result).toEqual({ transactionHash: 'SENT_HASH_XYZ' });
-    const sendBody = calls[1].body as { hash: string; signature: string; public_key: string };
+    const sendBody = calls.find((c) => c.url.includes('/transfer/send/'))!.body as {
+      hash: string;
+      signature: string;
+      public_key: string;
+    };
     expect(sendBody.signature).toBe(client.getSignature(expectedHash, privateKey));
     expect(sendBody.public_key).toBe(client.publicFromPrivate(privateKey).replace(/^04/, ''));
   });

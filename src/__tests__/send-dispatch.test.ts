@@ -14,7 +14,7 @@ import {
 } from '../index';
 import KeypairService from '../services/keypair-service';
 import { Network } from '../constants';
-import { FetchHandler, installFetch, jsonResponse, textResponse } from './helpers/mock-fetch';
+import { FetchHandler, installVbtcFetch, jsonResponse, textResponse } from './helpers/mock-fetch';
 
 const keypairService = new KeypairService(Network.Testnet);
 const privateKey = '47412619788fecb0ea0b152d1398e5ec742223d14dd8f46121b80cc0b1260ba5';
@@ -149,7 +149,7 @@ const vbtcCases: VbtcSendCase[] = [
 
 describe.each(vbtcCases)('$name', ({ prepare, send, extra, run }) => {
   function install(sendHandler: FetchHandler, prepareHandler?: FetchHandler) {
-    return installFetch({
+    return installVbtcFetch({
       ...extra,
       [prepare]: prepareHandler ?? (() => ({ success: true, Hash: 'PREPARED_HASH', Fee: 0 })),
       [send]: sendHandler,
@@ -200,7 +200,7 @@ describe.each(vbtcCases)('$name', ({ prepare, send, extra, run }) => {
 
 describe('completeWithdrawal record step', () => {
   test('an ambiguous Type 28 send keeps the do-not-re-sign error and carries the dispatch error as its cause', async () => {
-    installFetch({
+    installVbtcFetch({
       '/btc/vbtc-v2/withdraw/complete/prepare/': () => ({
         success: true,
         SessionId: 'S',
@@ -248,7 +248,7 @@ describe('completeWithdrawal BTC broadcast', () => {
   const txid = signedTx.getId();
 
   function install(broadcast: FetchHandler) {
-    return installFetch({
+    return installVbtcFetch({
       '/btc/vbtc-v2/withdraw/request/prepare/': () => ({ success: true, Hash: 'REQ_HASH', Fee: 0 }),
       '/btc/vbtc-v2/withdraw/request/send/': () => ({ success: true, Hash: 'WR_HASH' }),
       '/btc/vbtc-v2/withdraw/complete/prepare/': () => ({
@@ -304,7 +304,7 @@ describe('completeWithdrawal BTC broadcast', () => {
   });
 
   test('an unparseable signed transaction still carries the hex, with no txid', async () => {
-    installFetch({
+    installVbtcFetch({
       '/btc/vbtc-v2/withdraw/complete/prepare/': () => ({
         success: true,
         SessionId: 'S',
@@ -379,7 +379,7 @@ describe('raw-transaction send paths', () => {
   ];
 
   test.each(rawCases)('$name surfaces a lost send response as TransactionDispatchError', async ({ run }) => {
-    const { calls } = installFetch({ ...rawPipeline, '/raw/send/': lostResponse });
+    const { calls } = installVbtcFetch({ ...rawPipeline, '/raw/send/': lostResponse });
     await expect(run(new VfxClient('testnet', { hashMode: 'server' }))).rejects.toMatchObject({
       name: 'TransactionDispatchError',
       hash: 'RAW_HASH',
@@ -388,7 +388,7 @@ describe('raw-transaction send paths', () => {
   });
 
   test('a pre-dispatch failure is still a clean failure for transferVbtcMulti', async () => {
-    const { calls } = installFetch({ ...rawPipeline, '/raw/verify/': () => ({ Result: 'Failure' }) });
+    const { calls } = installVbtcFetch({ ...rawPipeline, '/raw/verify/': () => ({ Result: 'Failure' }) });
     const error = await new VfxClient('testnet', { hashMode: 'server' })
       .transferVbtcMulti({
         toAddress: RECIPIENT,

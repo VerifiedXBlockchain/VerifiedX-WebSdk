@@ -59,3 +59,24 @@ export function installFetch(handlers: Record<string, FetchHandler>): { calls: C
 
   return { calls };
 }
+
+/**
+ * The vault read that transferVbtc and requestWithdrawal make on testnet to
+ * check the position minimum, answered with a vault the chain does not watch
+ * (the rule leaves it alone). Routes a test gives itself come first and win.
+ */
+export const unwatchedVaultRead: Record<string, FetchHandler> = {
+  '/btc/vbtc-v2/detail/': (url) => ({
+    sc_identifier: url.split('/detail/')[1]?.split('/')[0] ?? '',
+    owner_address: '',
+    is_watched: false,
+    addresses: {},
+    available_balances: {},
+    withdrawal_requests: [],
+  }),
+};
+
+/** installFetch with unwatchedVaultRead after the test's own routes. */
+export function installVbtcFetch(handlers: Record<string, FetchHandler>): { calls: CapturedCall[] } {
+  return installFetch({ ...handlers, ...unwatchedVaultRead });
+}

@@ -114,7 +114,23 @@ export {
   vbtcMultiWithdrawalData,
   withdrawalFeeFloorError,
 } from './services/vbtc-multi-withdrawal';
-export type { VbtcAllocation, VbtcAllocationInput, VbtcAllocationFailure } from './services/vbtc-multi';
+export type {
+  VbtcAllocation,
+  VbtcAllocationInput,
+  VbtcAllocationFailure,
+  VbtcAllocationOptions,
+  VbtcAllocationShareRange,
+} from './services/vbtc-multi';
+export {
+  VBTC_MIN_POSITION,
+  VBTC_MIN_POSITION_SATS,
+  vbtcPositionMinimumApplies,
+  vbtcPositionRefusal,
+  vbtcTokenPositionRefusal,
+  vbtcShareRange,
+  vbtcTokenShareRange,
+} from './services/vbtc-position';
+export type { VbtcShareRange } from './services/vbtc-position';
 export { isOtherNetworksAddress, assertRecipientOnNetwork } from './services/recipient';
 // Spyglass wallet reads and the relay's block_addresses event
 export { isBlockAddressesEvent, parseBlockAddressesEvent, blockAddressesTouching } from './services/socket-events';
