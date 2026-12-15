@@ -238,6 +238,25 @@ describe('ceremonySessionsToSign', () => {
     expect(ceremonySessionsToSign(withSessions(SESSIONS))).toEqual(SESSIONS);
   });
 
+  // A delegated ceremony is offered 32 attempts (Core FrostMPCService.MaxDelegatedDkgAttempts): the own session and 31 reruns.
+  const reruns = (count: number) =>
+    Array.from({ length: count }, (_, i) => ({
+      session_id: `R${i + 1}`,
+      messages: [
+        { key: 'start', message: `R${i + 1}.START`, timestamp: 200 + i },
+        { key: 'share_distribution', message: `R${i + 1}.SHARE`, timestamp: 300 + i },
+      ],
+    }));
+
+  test('accepts the 32 sessions of a delegated ceremony', () => {
+    const sessions = [own, ...reruns(31)];
+    expect(ceremonySessionsToSign(withSessions(sessions))).toHaveLength(32);
+  });
+
+  test('refuses more sessions than any node offers', () => {
+    expect(() => ceremonySessionsToSign(withSessions([own, ...reruns(64)]))).toThrow(/65 sessions/);
+  });
+
   test.each([
     ['an empty list', []],
     ['a first session that is not the ceremony session', [SESSIONS[1]]],

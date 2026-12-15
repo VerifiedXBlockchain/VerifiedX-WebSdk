@@ -1,7 +1,11 @@
 import type { CeremonyPrepareResponse, CeremonySession } from '../client/vbtc-v2-api-client';
 
-/** The rerun sessions the node offers today (FrostMPCService.MaxDkgAttempts - 1 = 5), with room to grow. */
-const MAX_CEREMONY_SESSIONS = 8;
+/**
+ * The sessions a node offers: one per pre-signed attempt. A ceremony the owner delegates to a coordinator key gets
+ * FrostMPCService.MaxDelegatedDkgAttempts = 32 of them (Core 044e4ef6); one signed by the owner alone gets 6. The
+ * bound is twice that, room to grow, and still refuses an answer that would make the owner sign without end.
+ */
+const MAX_CEREMONY_SESSIONS = 64;
 const MAX_CEREMONY_TEXTS = 8;
 
 /**
