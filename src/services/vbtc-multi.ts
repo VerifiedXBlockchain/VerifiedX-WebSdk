@@ -76,8 +76,8 @@ function greedy(candidates: Candidate[], totalSats: number): { scIdentifier: str
   return takes;
 }
 
-/** The most steps rangedSplit searches before it gives up. */
-const RANGED_SPLIT_MAX_STEPS = 200_000;
+/** The most steps rangedSplit searches before it gives up (a guard; the memo keeps real searches far below it). */
+const RANGED_SPLIT_MAX_STEPS = 1_000_000;
 
 /**
  * A split of `totalSats` with every share in its vault's range, over at most
@@ -85,7 +85,10 @@ const RANGED_SPLIT_MAX_STEPS = 200_000;
  * RANGED_SPLIT_MAX_STEPS). A depth-first search over the vaults, largest
  * first, trying each as a whole share, then a partial one, then not at all;
  * the partial shares chosen are carried as one interval of totals, so a
- * split is found as soon as the total falls inside it.
+ * split is found as soon as the total falls inside it. Whether the rest of
+ * the search can succeed depends only on the vault reached, the inputs used
+ * and that interval, so a state that failed once is not searched again: many
+ * vaults of the same balance would otherwise repeat the same branches.
  */
 function rangedSplit(
   candidates: Candidate[],
@@ -104,6 +107,7 @@ function rangedSplit(
 
   type Choice = { index: number; kind: 'whole' | 'partial' };
   const chosen: Choice[] = [];
+  const failed = new Set<string>();
   let steps = 0;
 
   const search = (i: number, fixed: number, low: number, high: number): boolean => {
@@ -111,6 +115,14 @@ function rangedSplit(
     if (chosen.length > 0 && fixed + low <= totalSats && totalSats <= fixed + high) return true;
     if (i === n || chosen.length === maxInputs) return false;
     if (fixed + low > totalSats || fixed + high + restMax[i] < totalSats) return false;
+    const state = `${i}:${chosen.length}:${fixed + low}:${fixed + high}`;
+    if (failed.has(state)) return false;
+    if (explore(i, fixed, low, high)) return true;
+    failed.add(state);
+    return false;
+  };
+
+  const explore = (i: number, fixed: number, low: number, high: number): boolean => {
     const sats = candidates[i].sats;
     if (wholes[i] && fixed + sats + low <= totalSats) {
       chosen.push({ index: i, kind: 'whole' });

@@ -181,6 +181,20 @@ describe('allocateVbtcInputs with share ranges', () => {
     }
   });
 
+  test('many vaults of one balance do not exhaust the search (Greptile, PR 55)', () => {
+    // One 0.0003 vault and 25 of 0.00015: 0.0002 from the first and 11 others whole.
+    const balances: Record<string, number> = { big: 0.0003 };
+    for (let i = 0; i < 25; i++) balances[`v${String(i).padStart(2, '0')}`] = 0.00015;
+    const allocation = allocate(balances, 0.00185);
+    expect(allocation.failure).toBeUndefined();
+    expect(allocation.inputs.reduce((sum, i) => sum + Math.round(i.amount * 1e8), 0)).toBe(185_000);
+    expectAllowed(balances, allocation.inputs);
+    // 0.00187 is out of reach (every split is a multiple of 15,000 plus 0, 30,000 or 10,000 to 20,000 sats): refused quickly.
+    const started = Date.now();
+    expect(allocate(balances, 0.00187).failure).toBe('positionMinimum');
+    expect(Date.now() - started).toBeLessThan(2_000);
+  });
+
   test('fails with positionMinimum when no split is allowed', () => {
     expect(allocate({ a: 0.00015 }, 0.0001)).toMatchObject({ inputs: [], failure: 'positionMinimum' });
     expect(allocate({ a: 0.0005, b: 0.0003 }, 0.00079)).toMatchObject({ inputs: [], failure: 'positionMinimum' });
