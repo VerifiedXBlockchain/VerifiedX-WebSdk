@@ -12,8 +12,26 @@ export interface CeremonyPrepareResponse {
     share_distribution_message: string;
     share_distribution_timestamp: number;
   };
+  /**
+   * Every text the owner signs for this ceremony: its own session first, then
+   * each rerun session, in the node's order. Absent from a Spyglass that
+   * predates it, which serves only `messages_to_sign`.
+   */
+  sessions?: CeremonySession[];
   validator_count: number;
   threshold: number;
+}
+
+/** One ceremony session's texts to sign, each under the key its signature goes back with. */
+export interface CeremonySession {
+  session_id: string;
+  messages: Array<{ key: string; message: string; timestamp?: number }>;
+}
+
+/** One ceremony session's signatures, one per text of the prepared session, by key. */
+export interface CeremonySessionSignatures {
+  session_id: string;
+  signatures: Array<{ key: string; signature: string; timestamp?: number }>;
 }
 
 export interface CeremonyStatusResponse {
@@ -238,6 +256,8 @@ export class VbtcV2ApiClient extends BaseApiClient {
     start_timestamp: number;
     share_distribution_signature: string;
     share_distribution_timestamp: number;
+    /** Every prepared session, signed; the node takes these in place of the four fields above. */
+    sessions?: CeremonySessionSignatures[];
   }): Promise<{ success: boolean }> {
     return this.makeJsonRequest('/vbtc-v2/ceremony/execute/', 'POST', body);
   }

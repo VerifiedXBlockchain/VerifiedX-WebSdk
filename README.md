@@ -85,7 +85,7 @@ says what the digest is for, so a signer that shows the user what they approve
 request carries `message` (the exact text whose SHA-256 is the digest) and a
 `flowId` shared by every signature of one user action. Its `kind` is one of
 `transaction` (the full transaction fields, plus `hashPreimage` when the hash
-was built or checked locally), `vbtc-ceremony` (start or share), `vbtc-ownership`,
+was built or checked locally), `vbtc-ceremony` (start, share, or another text of a ceremony session; `key` and `attempt` say which), `vbtc-ownership`,
 `frost-withdrawal` (start, share, or one per extra input), `reserve-recovery`
 or `message`. Two optional methods go with it:
 
